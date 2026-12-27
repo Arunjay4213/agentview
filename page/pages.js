@@ -1,6 +1,6 @@
 // The four pages: all projects, one project, one task, the whole team of a project. Each returns its markup and changes nothing.
 import { ifNothing, S, h, now, at, hm, plural, delta, clean, read } from '/common.js';
-import { html, raw, sign, state, span, since, when, taskWord, WORD, KIND, ask, offWords } from '/draw.js';
+import { html, raw, sign, state, span, since, when, taskWord, WORD, KIND, ask, offWords, WAITS } from '/draw.js';
 import { here, to, page, tiles, needsOf, keptOf, openNeeds, results, newest, putOf, askedBy, wants, stillOf, canPut, tasksOf, stateOf, currentStep, newStep, newsOf, fromWhen, leadsOfTask, workOf } from '/state.js';
 import { rich, to as thing, shotOf, elsewhere } from '/reader.js';
 import { mattered, overtaken } from '/mattered.js';
@@ -18,6 +18,8 @@ const count = (as, f) => as.reduce((c, a) => (c[f(a)] = (c[f(a)] || 0) + 1, c), 
 const people = (p, ids) => { const as = ids.map(i => p.agents[i]).filter(Boolean), o = Object.entries(count(as, a => a.st)); return o.length === 1 ? `${plural(as.length, 'subagent')}${o[0][0] === 'DONE' ? '' : ' ' + DOING[o[0][0]]}` : Object.keys(DOING).filter(k => o.some(x => x[0] === k)).map(k => `${o.find(x => x[0] === k)[1]} ${DOING[k]}`).join(', '); };
 /** How many sessions stand still because their question was put away. */
 const standsStill = p => stateOf(p) === 'PUT' ? 0 : Object.keys(p.leads).filter(k => p.leads[k].alive && p.leads[k].state === 'NEEDS' && askedBy(p, k)?.n.put).length;
+/** How many questions a tile names as put away. One that went with its finished task counts only while a session stands still because of it. */
+const putAway = p => stateOf(p) === 'PUT' ? 0 : needsOf(p, true).filter(c => c.n.put && !c.n.ready && !c.x.settled && !page.done.has(c.n.id) && (c.x.blocks || !c.x.decided && !p.tasks.some(t => t.closed && t.id === c.n.task))).length;
 export function crew(p) {   // the whole team in one line of words
   const all = Object.values(p.agents), c = count(all.filter(a => a.kind === 'subagent' || a.st !== 'DONE'), a => a.st), n = Object.values(p.leads).filter(l => l.alive).length, heads = all.filter(a => a.kind !== 'subagent' && a.st === 'DONE').length, out = [n ? plural(n, 'session') : 'No open session'];
   let named = false; const say = (k, w) => { if (c[k]) { out.push(`${named ? c[k] : plural(c[k], 'subagent')} ${w}`); named = true; } };
@@ -52,7 +54,7 @@ const stay = cs => { for (const c of cs) page.whole.add(c.n.id); return cs; };
 export function need(c) {
   const w = workOf(c.n.work), high = page.tall.get(c.n.id), box = (cls, label, inner) => html`<section class="need ${cls}" tabindex="-1" data-need="${c.n.id}" aria-label="${label}"${high ? raw(` style="min-height:${+high}px"`) : ''}><span class="label">${label}</span><h2>${c.x.settled || fromWindow(c.n.title) ? titleOf(c.x) : c.n.title}</h2>${inner}</section>`;
   if (c.x.settled) return box('settled', `${c.x.kind === 'READY' ? 'Was ready for you' : 'You were asked'}, ${at(c.x.first || c.x.since)}`, closed(c.x));
-  if (c.n.ready) return box('result', `Ready for you, since ${at(c.x.since)}`, html`<p>${R(c.x.why, w.id)}${c.x.offer && html` It also asks: ${R(clean(c.x.offer), w.id)}`}</p><div class="actions">${raw(opens(c.x, w))}${mode(w) !== 'NONE' && html`<button class="btn" data-side="lead:${w.id}" data-write="1">${c.x.offer ? 'Answer it' : 'Write to it'}</button>`}${off(c, 'Got it')}</div>`);
+  if (c.n.ready) return box('result', `Ready for you, since ${at(c.x.first || c.x.since)}`, html`<p>${R(c.x.why, w.id)}${c.x.offer && html` It also asks: ${R(clean(c.x.offer), w.id)}`}</p><div class="actions">${raw(opens(c.x, w))}${mode(w) !== 'NONE' && html`<button class="btn" data-side="lead:${w.id}" data-write="1">${c.x.offer ? 'Answer it' : 'Write to it'}</button>`}${off(c, 'Got it')}</div>`);
   const x = known(c.x, w); return box(c.n.urgent ? '' : 'later', c.n.urgent ? `Needs you now, for ${since(x.first || x.since)}` : `Can wait, since ${at(x.first || x.since)}`, html`
     ${x.title !== c.n.title && !fromWindow(c.n.title) && html`<p class="strong">${x.title}</p>`}${x.why && !(x.tool && UNSEEN.test(x.why)) && html`<p>${R(x.why, w.id)}</p>`}${x.open?.length > 0 && html`<div class="actions">${raw(opens(x, w, 'btn'))}</div>`}${x.tool && toRun(x, w)}${x.tool === 'Read' && !Object.values(w.links || {}).some(l => l.path && x.asked?.includes(l.path)) && html`<p class="fact">Agentview shows a file only after an agent has read or written it, so you cannot open this one here yet.</p>`}
     ${!page.past && raw(answerBar(x, w, true))}
@@ -65,8 +67,10 @@ const silent = ps => ps.filter(p => stateOf(p) === 'STILL').length;
 function headline() {
   const P = newest(), ps = tiles(P), questions = ps.flatMap(openNeeds), urgent = questions.filter(c => c.n.urgent).length, stuck = ps.filter(p => ['LIMIT', 'STILL'].includes(stateOf(p))).length, reading = P.reading_open;
   if (urgent && questions.some(c => c.n.urgent && c.n.kind === 'DO')) return `${plural(new Set(questions.filter(c => c.n.urgent).map(c => c.n.work)).size, 'session needs', 'sessions need')} you now`;   // an error is no question
-  if (urgent) return `${plural(urgent, 'question needs', 'questions need')} you now`;
+  const asked = (P.machines || []).filter(m => WAITS[m.reach]);   // what is asked there is not known now, so no number is the whole one
+  if (urgent) return `${asked.length ? 'At least ' : ''}${plural(urgent, 'question needs', 'questions need')} you now`;
   if (stuck) return silent(ps) === stuck ? `No sign of work in ${plural(stuck, 'project')}` : `${plural(stuck, 'project is', 'projects are')} stuck`;
+  if (asked.length) return asked.map(m => `${m.name} ${WAITS[m.reach]}`).join(', ');
   if (reading) return `Still reading ${plural(reading, 'open session')}`;   // before that nobody can say that nothing needs the owner
   return ps.length || P.projects?.some(p => p.put) ? 'Nothing needs you right now' : 'No session is open';
 }
@@ -103,7 +107,7 @@ export function home() {
 function tile(p, n) {
   const s = stateOf(p), ts = tasksOf(p), going = ts.filter(t => t.state !== 'DONE'), show = going.slice(0, 3), more = going.length - show.length, done = ts.length - going.length, cs = needsOf(p).sort((a, b) => b.n.urgent - a.n.urgent || a.n.ready - b.n.ready);
   const own = to({ pid: p.pid, tid: null, step: null, side: null }), busy = Object.values(p.agents).filter(a => a.st === 'NOW' && a.kind === 'subagent').length;
-  const put = standsStill(p), small = [put > 0 && `${plural(put, 'question')} put away`, more > 0 && plural(more, 'more task'), done > 0 && plural(done, 'finished task')].filter(Boolean).join(', ');
+  const put = putAway(p), small = [put > 0 && `${plural(put, 'question')} put away`, more > 0 && plural(more, 'more task'), done > 0 && (p.noted ? plural(done, 'finished task') : plural(done, 'session not at work', 'sessions not at work'))].filter(Boolean).join(', ');
   return html`<section class="tile ${cs.some(c => c.n.urgent) && 'hot'}" data-key="p:${p.pid}" data-go="${own}"><div class="bar"><h2><a href="${own}">${p.name}</a></h2>${s === 'STILL_RUNNING' ? state('WORKING', 'Closed, still running') : s === 'CLOSED' ? state('CLOSED', 'Its last session was closed') : state(s, { HALTED: 'You stopped it', WORKING: busy > 1 && `${busy} agents working` }[s])}</div>
     <p class="now">${R(p.now || p.about, p.pid)}</p>
     ${cs.slice(0, 1).map(c => brief(p, c))}${cs.length > 1 && html`<p class="more1"><a href="${own}">${plural(cs.length - 1, 'more thing')} for you</a></p>`}
@@ -131,10 +135,14 @@ export function codePage(p) {
   ${none > 0 && known_.length + rest.length > 0 && html`<p class="muted">No changed file in this project is known for ${plural(none, 'other task')}.</p>`}
   ${changedFiles(p)}`;
 }
-/** The message box. It writes to the session that leads this task or this project, and the owner can choose another one. */
+/** The session whose question calls for the owner now, in this project or in this task. */
+const calls = (p, t) => openNeeds(p).find(c => c.n.urgent && (!t || c.n.task === t.id))?.n.work;
+/** "Message" on a tile: the tile speaks of what waits now, so the box begins with that session, unless words for another one stand in it. */
+export const aim = p => { if (p && calls(p) && !Object.keys(p.leads).some(drafted)) page.talk.delete(p.pid + '/'); };
+/** The message box. It writes to the session that waits for the owner, or else to the one that leads this task or this project, and the owner can choose another one. */
 export function dock(p, t) {
   if (page.past || here.side) return ''; const at0 = `${p.pid}/${t ? t.id : ''}`, able = w => !!w && mode(w) !== 'NONE' && (mode(w) !== 'DIRECT' || w.send.kinds.includes('MESSAGE')), rank = k => [able(workOf(k)), ['NOW', 'WAIT'].includes(p.leads[k].state), p.leads[k].last], by = (a, b) => { const x = rank(a), y = rank(b); return y[0] - x[0] || y[1] - x[1] || y[2] - x[2]; };
-  const open = Object.keys(p.leads).filter(k => p.leads[k].alive).sort(by), all = open.length ? open : [lastLead(p)].filter(Boolean), mine = t ? leadsOfTask(p, t).filter(k => all.includes(k)) : [], kept = page.talk.get(at0), k = kept && p.leads[kept] ? kept : (t ? mine : all).find(drafted) || mine[0] || all[0], w = k && workOf(k); if (!w) return ''; page.talk.set(at0, k);   // from now on it stays: what somebody types must not go to another session, because that one began to work or this one was closed
+  const open = Object.keys(p.leads).filter(k => p.leads[k].alive).sort(by), all = open.length ? open : [lastLead(p)].filter(Boolean), mine = t ? leadsOfTask(p, t).filter(k => all.includes(k)) : [], kept = page.talk.get(at0) || t && page.talk.get(`${p.pid}/${here.tid}`), k = kept && p.leads[kept] ? kept : (t ? mine : all).find(drafted) || all.find(k => k === calls(p, t)) || mine[0] || all[0], w = k && workOf(k); if (!w) return ''; page.talk.set(at0, k);   // from now on it stays: what somebody types must not go to another session, because that one began to work or this one was closed
   const l = p.leads[k], ask_ = askedBy(p, k), pick = html`<span class="label">Message</span> ${all.length > 1 || !all.includes(k) ? html`<select data-talk="${at0}" aria-label="Which session">${(all.includes(k) ? all.slice() : [k, ...all]).sort((a, b) => p.leads[a].start - p.leads[b].start).map(x => html`<option value="${x}" ${x === k ? raw('selected') : ''}>${p.leads[x].name}${p.leads[x].state !== 'CLOSED' && ` (${LEAD[p.leads[x].state]})`}</option>`)}</select>` : html`<b>${l.name}</b> <span class="muted">${LEAD[l.state]}</span>`}`;
   return html`<section class="dock" data-key="dock" aria-label="Message a session">${raw(dockBox(w, String(pick), String(html`<button class="link" data-side="lead:${k}">Read the conversation</button>`), ask_?.n.put ? String(html`It asks: <b>${ask_.n.title}</b> <button class="btn" data-showput="${ask_.n.id}">Show it</button>`) : ask_ && t && ask_.n.task === t.id && here.step !== 'code' ? String(html`It waits for your answer to <a class="link" data-toneed="${ask_.n.id}" href="${to({ side: null })}">the question above</a>.`) : ask_ ? String(html`It asks: <b>${ask_.n.title}</b> <a class="btn" data-toneed="${ask_.n.id}" href="${to({ tid: ask_.n.task || null, step: null, side: null })}">${verb(ask_)}</a>`) : '', all.length > 1 ? l.name : ''))}</section>`;
 }
@@ -143,7 +151,7 @@ export function dock(p, t) {
 const taskRow = (p, t, cs) => html`<li class="task" data-key="t:${t.id}" data-go="${to({ pid: p.pid, tid: t.id, step: null, side: null })}"><div><h2><a href="${to({ pid: p.pid, tid: t.id, step: null, side: null })}">${t.title}</a></h2>${t.out !== p.now && html`<p class="out">${R(clean(t.out), p.pid)}</p>`}<div class="taskdo">${state(t.state, taskWord(t))}${t.code && html`<a class="link" href="${to({ pid: p.pid, tid: t.id, step: 'code', side: null })}">See its code</a>`}${t.state !== 'DONE' && doneButton(p, t, true)}</div></div><div>${path(p, t)}${cs.map(c => brief(p, c, 'project'))}</div></li>`;
 /** The session that was active last in a project where none is open. Its last message holds what stayed open. */
 /** The questions that were open when their computer went off, of one project or of all. Nobody knows whether they still are, so they are not counted. */
-const openThere = pid => (S.P.waited || []).map(x => { const w = S.P.works.find(w => w.id === x.work), p = S.P.projects.find(p => p.works.includes(x.work)); return p && w?.decision.state === 'MACHINE_UNREACHABLE' && (!pid || p.pid === pid) && html`<p class="muted wait">Was open when ${w.machine} went off: ${x.title}${!pid && html` (<a href="${to({ pid: p.pid, tid: null, step: null, side: null })}">${p.name}</a>)`}</p>`; });
+const openThere = pid => (S.P.waited || []).map(x => { const w = S.P.works.find(w => w.id === x.work), p = S.P.projects.find(p => p.works.includes(x.work)); return p && w?.decision.state === 'MACHINE_UNREACHABLE' && (!pid || p.pid === pid) && html`<p class="muted wait">${S.P.machines.find(m => m.name === w.machine)?.reach in WAITS ? `Was open on ${w.machine} before` : `Was open when ${w.machine} went off`}: ${x.title}${!pid && html` (<a href="${to({ pid: p.pid, tid: null, step: null, side: null })}">${p.name}</a>)`}</p>`; });
 const lastLead = p => Object.keys(p.leads).sort((a, b) => p.leads[b].last - p.leads[a].last)[0];
 export function project(p) {
   const far = [...new Set(Object.values(p.leads).filter(l => l.alive && l.state === 'AWAY').map(l => l.machine))];   // no notes are written about a session that nobody can see now
@@ -158,8 +166,8 @@ export function project(p) {
   ${free.map(need)}
   ${putLine(putOf(p, null))}
   ${live.length > 0 && html`<ul class="tasklist" aria-label="Main tasks">${live.map(t => taskRow(p, t, cs.filter(c => c.n.task === t.id && !free.includes(c))))}</ul>`}
-  ${!live.length && done.length > 0 && html`<p class="muted wait">No task is open. What was finished stands here:</p>`}
-  ${done.length > 0 && html`<section class="sect"><h2 class="label">Finished, ${done.length}</h2><ul>${done.map(row)}</ul></section>`}
+  ${p.noted && !live.length && done.length > 0 && html`<p class="muted wait">No task is open. What was finished stands here:</p>`}
+  ${done.length > 0 && html`<section class="sect"><h2 class="label">${p.noted ? 'Finished' : 'Sessions that do not work now'}, ${done.length}</h2><ul>${done.map(row)}</ul></section>`}
   ${old.length > 0 && html`<section class="sect"><details><summary>${plural(old.length, 'older task')}</summary><ul>${old.map(row)}</ul></details></section>`}`;
 }
 
@@ -199,7 +207,7 @@ export function task(p, t, on) {
   ${cs.map(need)}
   ${putLine(putOf(p, t.id), stillOf(p, t))}
   ${t.steps.length > 0 && html`<section class="walk" aria-label="The way of this task">${path(p, t, on, true)}</section>`}
-  <div class="under pic"><section aria-label="This step">${s ? html`<div class="row1"><span class="label">Step ${on + 1} of ${t.steps.length}, ${WORD[s.st]}${s.end && !['NOW', 'NEXT'].includes(s.st) ? ', ' + when(s.end) : s.start && s.st === 'NOW' ? ', since ' + when(s.start) : ''}</span>${l && html`<span class="led"><span class="label">Session</span> <button class="link" data-side="lead:${lead}" title="${l.name}">${l.name}</button></span>`}</div>
+  <div class="under pic"><section aria-label="This step">${s ? html`<div class="row1"><span class="label">Step ${on + 1} of ${t.steps.length}, ${WORD[s.st]}${s.end && !['NOW', 'NEXT'].includes(s.st) ? ', ' + when(s.end) : s.start && s.st === 'NOW' ? ', since ' + when(s.start) : s.seen && ['DONE', 'LOST'].includes(s.st) ? ' by ' + when(s.seen) : ''}</span>${l && html`<span class="led"><span class="label">Session</span> <button class="link" data-side="lead:${lead}" title="${l.name}">${l.name}</button></span>`}</div>
       <div class="sw"><h2>${R(s.title, p.pid)}</h2>${l && html`<button class="btn" data-side="lead:${lead}" aria-label="${openWord(l, lead)}: ${l.name}">${openWord(l, lead)}</button>`}</div>` : html`<p class="muted">No steps were noted for this task.</p>`}
       <div>${s && html`<p class="stepout twice">${R(clean(s.out) || (s.st === 'NEXT' ? 'Not started. It follows the step before it.' : ''), p.pid)}</p>`}${ids.length ? html`<ul class="people ${many && 'many'} ${all && 'all'}">${seen.map(i => person(p, p.agents[i]))}</ul>${seen.length < ids.length ? html`<button class="link muted" data-open="team:${t.id}" aria-expanded="false">${ids.length - seen.length} more in this step</button>` : ids.length > 5 && html`<button class="link muted" data-close="team:${t.id}" aria-expanded="true">Show fewer</button>`}${many && html`<button class="lines0" data-${all ? 'close' : 'open'}="lines:${t.id}" aria-expanded="${String(all)}">${chev}<span>${all ? 'Show only the names' : 'Show what each one does'}</span></button>`}` : s && s.st !== 'NEXT' && l && html`<p class="muted">${s.st === 'HALTED' ? 'You stopped the session in this step. ' : !s.itself ? '' : s.st === 'NOW' ? 'The session does this itself. ' : s.st === 'DONE' ? 'The session did this step itself. ' : ''}<button class="link" data-side="lead:${s.by || lead}">${s.st === 'NOW' ? 'See what it says' : 'Read the conversation'}</button></p>`}
       ${t.others?.length > 0 && html`<p><button class="link muted" data-${page.open.has('others:' + t.id) ? 'close' : 'open'}="others:${t.id}">${plural(t.others.length, t.steps.some(s => s.agents.length) ? 'more subagent' : 'subagent')} worked on this task</button></p>${page.open.has('others:' + t.id) && html`<ul class="people">${t.others.map(i => person(p, p.agents[i]))}</ul>`}`}</div>
@@ -209,7 +217,7 @@ export function task(p, t, on) {
 
 // ---------- the whole team: who started whom, who works now, who is done ----------
 const openWord = (l, k) => l.alive ? workOf(k)?.send?.stop?.can ? 'Open, message or stop' : 'Open or message' : 'Open';
-export const LEAD = { NOW: 'works now', WAIT: 'waits for its subagents or a command', NEEDS: 'waits for you', REST: 'idle', HALTED: 'stopped by you', STILL: 'no sign of work for a long time', LIMIT: 'stopped by an error or a limit', CLOSED: 'closed', CUT: 'ended in the middle of its work', AWAY: 'on a computer that is not reachable' };
+export const LEAD = { NOW: 'works now', WAIT: 'waits for its subagents or a command', NEEDS: 'waits for you', REST: 'idle', HALTED: 'stopped by you', STILL: 'no sign of work', LIMIT: 'stopped by an error or a limit', CLOSED: 'closed', CUT: 'ended in the middle of its work', AWAY: 'on a computer that is not reachable' };
 export function team(p) {
   const all = Object.values(p.agents), q = page.find.toLowerCase(), hit = all.filter(a => q && `${a.name} ${a.line || ''}`.toLowerCase().includes(q));
   const tree = as => { const out = [], ids = new Set(as.map(a => a.id)), add = a => { out.push(a); as.filter(b => b.parent === a.id).forEach(add); }; as.filter(a => !ids.has(a.parent)).forEach(add); return out; };

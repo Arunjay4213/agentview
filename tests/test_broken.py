@@ -61,6 +61,17 @@ for what, do, says, there in [('a link that leads nowhere', link, 'The session 1
 if True:   # what is repaired is not named any more
     w = World(); a = w.app(); closed(w); said = tick(a); os.chmod(w.ill.f.name, 0o600); want('after the repair', (said != '', tick(a), names(a)), (True, '', ['good', 'ill']))
 
+# a folder of records that may not be opened is not an empty one
+for what, place, start, later in (('of one project', lambda w: os.path.dirname(w.ill.f.name), ['good'], ['good', 'ill']), ('of all projects', lambda w: w.root + '/projects', [], ['good', 'ill']), ('of the open sessions', lambda w: w.root + '/sessions', ['good', 'ill'], ['good', 'ill'])):
+    for when, there in (('from the start', start), ('later', later)):
+        w = World(); asks(w.ill, **GOOD); live(w.root, w.ill, status='waiting', name='ill', waitingFor='permission'); a = w.app(); f = place(w)
+        if when == 'later': tick(a)
+        os.chmod(f, 0); told = tick(a); told = tick(a)
+        want(f'the folder {what} is closed, {when}: the page names it', (f in told, 'your user may not open it' in told), (True, True)); want(f'the folder {what} is closed, {when}: what is known stays', names(a), there)
+        if when == 'later': want(f'the folder {what} is closed: the question still waits', [n['title'] for x in json.loads(a.body)['works'] if x['name'] == 'ill' for n in x['needs']], ['May I delete the old backups?'])
+        os.chmod(f, 0o700); want(f'the folder {what} is open again, {when}', (tick(a), names(a)), ('', ['good', 'ill']))
+w = World(); shutil.rmtree(w.root + '/sessions'); want('a folder that is not there is no fault', tick(w.app()), '')
+
 # the disk is full, or another program holds the database
 texts = lambda s, sid: [e['text'] for e in s.events(sid) if e['k'] == 'SAY']
 w = World(); a = w.app(); tick(a); n = w.store.rows('pragma page_count')[0][0]; w.store.db.execute(f'pragma max_page_count={n + 2}')
@@ -69,6 +80,17 @@ w.good.say(NOW - 8 * MIN, 'IMPORTANT: written while the disk was full.'); said =
 w.store.db.execute('pragma max_page_count=1000000'); want('there is room again', tick(a), ''); got = texts(w.store, w.good.id); want('nothing is lost', (len(got), got[-1]), (62, 'IMPORTANT: written while the disk was full.')); b = App(Home(w.root, store=ST.Store(w.d + '/db')), ST.Store(w.d + '/db'), '', opener=False); want('also in the file', len(texts(b.store, w.good.id)), 62)
 w = World(); a = w.app(); tick(a); a.store.db.execute('pragma busy_timeout=50'); other = sqlite3.connect(w.d + '/db', isolation_level=None); other.execute('begin immediate'); w.good.say(NOW - MIN, 'While it was held.'); said = tick(a); want('another program is said', 'Another program holds' in said, True); other.execute('rollback'); other.close()
 w.good.say(NOW - MIN + 5, 'And after.'); want('it goes on by itself', (tick(a), texts(a.store, w.good.id)[-2:]), ('', ['While it was held.', 'And after.']))
+
+# a press on the page says the same reason, and not only that something went wrong
+import http.client, threading
+from agentview.server import Server
+w = World(); a = w.app(); tick(a); web = Server(0, a, a.actions()); threading.Thread(target=web.serve_forever, daemon=True).start(); pid = json.loads(a.body)['projects'][0]['pid']
+def press(do=None):
+    if do: web.actions['do']['/do/project-put'] = do
+    o = f'127.0.0.1:{web.port}'; c = http.client.HTTPConnection(o, timeout=9); c.request('POST', '/do/project-put', json.dumps(dict(pid=pid, on=True)), {'Content-Type': 'application/json', 'Origin': 'http://' + o, 'X-Agentview-Token': web.token})
+    with contextlib.redirect_stderr(io.StringIO()): x = c.getresponse(); return x.status, json.loads(x.read()).get('why')
+other = sqlite3.connect(w.d + '/db', isolation_level=None); other.execute('begin immediate'); a.store.db.execute('pragma busy_timeout=50'); want('a press while another program holds the database', press(), (500, 'another program holds the database of Agentview. Press again in a moment.')); other.execute('rollback'); other.close()
+n = a.store.rows('pragma page_count')[0][0]; a.store.db.execute(f'pragma max_page_count={n}'); want('a press on a full disk', press(lambda b: a.store.set('much', 'x' * 900_000)), (500, 'the disk is full. Make room, then press again.')); want('a fault of the program is still called one', press(lambda b: 1 / 0), (500, 'an error in Agentview (ZeroDivisionError)')); web.shutdown()
 
 # a damaged database
 def rubbish(p): open(p, 'wb').write(os.urandom(40_000))
@@ -84,6 +106,19 @@ if hasattr(ST, 'open_store'):
     except sqlite3.OperationalError: got = 'LOCKED'
     want('a database that is only held is not put aside', (got, glob.glob(p + '.damaged-*')), ('LOCKED', []))
 else: bad.append('no open_store')
+
+# a newer Claude Code writes records that nobody here can read: it still writes, and the page says that it cannot read them
+w = World(); s = w.ill; w.good.ask(NOW - 30 * MIN, 'And the roof.'); s.ask(NOW - 30 * MIN, 'Paint the door.'); s.say(NOW - 25 * MIN, 'I begin.'); s.ask(NOW - 20 * MIN, 'Go on.')
+for x in (w.good, s): live(w.root, x, 'busy', name='good' if x is w.good else 'ill')
+turn = lambda i: s.f.write(json.dumps(dict(sessionId=s.id, type='turn', when=i, words='A part is painted.')) + '\n') and s.f.flush()
+def seen(a):
+    """What the page knows of this session: how it is, does it name the unknown records, and when it was active last."""
+    for x in a.home.works.values(): x.next_read = 0
+    tick(a); l = next(l for p in json.loads(a.body)['projects'] for i, l in p.get('leads', {}).items() if i == s.id); return l['state'], l.get('strange'), NOW - l['last'] < MIN
+a = w.app(); os.utime(s.f.name, (time.time() - 1200,) * 2); want('silent for a long time', seen(a), ('STILL', False, False)); turn(0); want('one record is no reason to say something', seen(a), ('NOW', False, True))
+for i in range(6): turn(i)
+want('many are', seen(a), ('NOW', True, True)); want('the other one is silent', next(l['state'] for p in json.loads(a.body)['projects'] for i, l in p.get('leads', {}).items() if i == w.good.id), 'STILL')
+b = App(Home(w.root, store=a.store), a.store, '', opener=False); want('also after a restart', seen(b), ('NOW', True, True)); s.say(NOW - MIN // 2, 'The door is red.'); want('until a message can be read again', seen(a)[1], False)
 
 # the file of a session becomes shorter while it is followed
 w = World(); a = w.app(); s = w.good

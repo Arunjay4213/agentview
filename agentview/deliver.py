@@ -121,7 +121,8 @@ def send(app, body, ours=False):
       answers  for OPTION and TEXT, one per question: {options: [1, 3], text: 'own words' or None}
       allow    for PERMISSION: true or false
       text     for MESSAGE
-      question for MESSAGE that answers a card: its title. See still_asked. `checked`: the computer that drew the card has looked already
+      question for MESSAGE that answers a card: its title. See still_asked
+      chosen   the options that the owner chose, with the question and all that was offered, in words. See App.not_chosen. `checked`: the computer that drew the card has looked already
     `ours` is for a session that manage.py has just started: the works do not know it yet.
     """
     id, kind = str(body['id']), body['kind']
@@ -179,7 +180,7 @@ def _target(app, body, ours):
     if (live.get('entrypoint') or '').startswith('sdk'): raise Refused('It was started by a program and has no window to type into.')
     waiting = live.get('status') == 'waiting'
     if body['kind'] == STOP and live.get('status') != 'busy': raise Refused('It waits for an answer. Answer it or deny it, then it goes on or stops.' if waiting else 'It does not work on anything right now.')
-    if waiting and body['kind'] == MESSAGE: raise Refused('It has a question or a menu open now, so a message would land in the wrong place.')
+    if waiting and body['kind'] == MESSAGE: raise Refused('It asks something now, or a menu is open in its window. Answer that first, then send your message.')
     if not waiting and body['kind'] not in (MESSAGE, STOP): raise Refused('It does not wait for an answer any more.')
     return work, _find_pane(live)
 
@@ -345,7 +346,7 @@ class Screen:
 
     def input(self):
         """What the input line holds: None when it is not there or not in its normal mode, '' when it is empty."""
-        rules = [i for i, l in enumerate(self.lines) if RULE.match(l)]
+        rules = [i for i, l in enumerate(self.lines) if l.startswith('─' * 10)]   # the frame begins at the edge of the window. A line like it inside the text is indented
         if len(rules) < 2 or not self.lines[rules[-2] + 1].startswith('❯'): return None
         a, b = rules[-2] + 1, rules[-1]
         cells = [(c, f) for i in range(a, b) for j, (c, f) in enumerate(zip(self.lines[i] + '\n', self.faint[i] + [False])) if i > a or j]
@@ -483,6 +484,7 @@ def _send_answers(app, work, pane, body):
     else: questions, path, id = _dialog(app, pane, body, OPTION)['questions'], None, None
     answers = [dict(options=sorted({int(k) for k in a.get('options') or []}), text=clean(a.get('text') or '')) for a in body['answers']]
     if len(answers) != len(questions): raise Refused('Not every question has an answer.')
+    still_asked(app, body)
     for q, a in zip(questions, answers):
         if not all(0 < k <= len(q['options']) for k in a['options']): raise Refused('This option is not offered.')
         if len(a['options']) + bool(a['text']) < 1 or len(a['options']) + bool(a['text']) > 1 and not q.get('multiSelect'): raise Refused('This question takes exactly one answer.')
@@ -562,9 +564,9 @@ def _raw_input(app, sid, e):
 def still_asked(app, body):
     """Refuses the answer to a card whose question is not one of this session any more. Only the computer that drew the card can tell, because it holds the notes. A message without a question goes through."""
     text = str((body.get('answer') or {}).get('text') or body.get('text') or ''); old = re.match(r'About "(.*?)": ', text) if body.get('n') is not None else None   # a page that was opened before an update sends the title only in its words
-    title = body.get('question') or old and old[1]
-    if not title or body.get('checked'): return
-    try: why = app.not_asked(body['work'], str(title), body.get('n'))
+    title = body.get('question') or old and old[1]; chosen = body.get('chosen')
+    if not (title or chosen) or body.get('checked'): return
+    try: why = title and app.not_asked(body['work'], str(title), body.get('n')) or chosen and app.not_chosen(body['work'], chosen)
     except NotThere: why = 'This session is not on the list any more.'
     if why: raise Refused(why)
 

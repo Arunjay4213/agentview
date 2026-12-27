@@ -277,8 +277,8 @@ class Thinker:
             if not old or older or asked and age > 20_000 or tip != old['tip'] and age > (45_000 if rests and not told else 240_000 if page_open else AWAY_MS): yield g['key'], ps, tip
     def tasks(self, key, ps, tip, now):
         def go():
-            old = self.store.note(key, 'TASKS'); lead = projects.leading(ps)['id']; told = '\n'.join(f"- {clock(x['t'])} {'the owner wrote' if x['by'] == 'OWNER' else 'an agent reported'}: {after(x)}{short(x['text'], 700)}" for x in self.told(ps) if not x['same'])[-4000:]; texts, ids = projects.items(self.store, ps, name, clock, short, told=told); starts = {h['id']: h['start'] or 0 for p in ps for h in p['helpers']}; again = {a: b for p in ps for a, b in projects.begun_again(p['helpers']).items()}; old = projects.renewed(old, starts); settled = set(old['homes']) if old else ()
-            note = projects.timely(dict(projects.keep_ids(tasks(self.model, old, texts, self.rules(ps[-1])), ids, old, now), ids=ids, tip=tip, lead=lead, rules=projects.RULES), starts, again, settled); self.store.set_note(key, 'TASKS', now, 0, note)
+            old = self.store.note(key, 'TASKS'); lead = projects.leading(ps)['id']; told = '\n'.join(f"- {clock(x['t'])} {'the owner wrote' if x['by'] == 'OWNER' else 'an agent reported'}: {after(x)}{short(x['text'], 700)}" for x in self.told(ps) if not x['same'])[-4000:]; texts, ids = projects.items(self.store, ps, name, clock, short, told=told); starts = {h['id']: h['start'] or 0 for p in ps for h in p['helpers']}; again = {a: b for p in ps for a, b in projects.begun_again(p['helpers']).items()}; old = projects.renewed(old, starts)
+            note = projects.keep_ids(tasks(self.model, old, texts, self.rules(ps[-1])), ids, old, now); note = projects.timely(dict(note, ids=ids, tip=tip, lead=lead, rules=projects.RULES), starts, again, projects.settled(old, note)); self.store.set_note(key, 'TASKS', now, 0, note)
             for _ in range(6):   # the older changes, once, one session after the other
                 lines, more = projects.unsorted(self.store, ps, note, name, clock, short)
                 if not lines: break

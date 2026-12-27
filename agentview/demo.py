@@ -311,12 +311,12 @@ class Story:
         s.edit(m(39), 'src/water.js', '    if (sprinkler.on) wet(snail);\n  }\n}\n', '    if (sprinkler.on && near(sprinkler, snail)) wet(snail);\n  }\n}\n' + C.NEAR); first = s.run(m(27), 95, 'Let the test player try level 7 for 20 rounds', 'node tools/player.js --level 7 --rounds 20', '20 rounds, 17 reached the mailbox')
         w = s.say(m(5), 'The level can be won. I let the test player try many more rounds, to find places where nobody can pass.'); run = s.call(m(4.6), 'Bash', command='node tools/player.js --level 7 --rounds 500', description='Let the test player try level 7 for 500 rounds'); s.live(m(58), 'busy')
         self.g = dict(ask=ask, first=first, run=run, w=w); self.level_board('Level 7 can be won. A test player is looking for places where nobody can pass.', 'RUNNING', ('The level can be won: the snail reached the mailbox in 17 of 20 rounds', 'MEASURED', s.src(first)), ('A test player tries 500 rounds, to find hard places', s.src(run)), 'Put it on the test page, so that you can play it')
-    def level_board(self, headline, status, settled, doing, then='', page=True):
-        """page: did the level go to the test page, or can it still go there?"""
-        s, m = self.sessions['level-7'], self.m; step = dict(RUNNING=2, WAITS_FOR_OWNER=3, DONE=4)[status]; said = 'The night garden is built.', 'They switch on and off, and only a near one makes the snail wet.', doing[0] + '.' if step == 2 else settled[0] + '.', 'It asks whether it may put the level there.' if step == 3 else 'The level is there.' if step == 4 else ''
-        steps = [(n, 'DONE' if i < step else 'NOW' if i == step else 'LATER', t if i <= step else None, said[i]) for i, (n, t) in enumerate((('Garden', m(57)), ('Sprinklers', m(39)), ('Test rounds', m(27)), ('Test page', s.fold.s['last']))[:4 if page else 3])]
+    def level_board(self, headline, status, settled, doing, then=''):
+        """STOPPED: the owner said no, so the level does not go to the test page."""
+        s, m = self.sessions['level-7'], self.m; step = dict(RUNNING=2, WAITS_FOR_OWNER=3, STOPPED=3, DONE=4)[status]; said = 'The night garden is built.', 'They switch on and off, and only a near one makes the snail wet.', doing[0] + '.' if step == 2 else settled[0] + '.', 'You said no, so it stays on this computer.' if status == 'STOPPED' else 'It asks whether it may put the level there.' if step == 3 else 'The level is there.' if step == 4 else ''
+        steps = [(n, 'DONE' if i < step else ('STOPPED' if status == 'STOPPED' else 'NOW') if i == step else 'LATER', t if i <= step else None, said[i]) for i, (n, t) in enumerate((('Garden', m(57)), ('Sprinklers', m(39)), ('Test rounds', m(27)), ('Test page', s.fold.s['last'])))]
         self.board(s, 'Level 7', headline, thread('Level 7', 'A seventh level to play', status, settled, doing, then, ('The test player is faster than most people, so the level may be harder than its numbers say.', s.src(self.g['w'])), steps))
-        self.ledger(s, 'Snail Mail is a small browser game. A snail carries letters through gardens. This work adds the seventh level.', [('Build level 7, a garden at night with sprinklers', 'DONE' if status == 'DONE' else 'RUNNING', settled[0] + '.', settled[1], settled[2])])
+        self.ledger(s, 'Snail Mail is a small browser game. A snail carries letters through gardens. This work adds the seventh level.', [('Build level 7, a garden at night with sprinklers', dict(DONE='DONE', STOPPED='PARTLY').get(status, 'RUNNING'), settled[0] + '.', settled[1], settled[2])])
     def level_found(self):
         s, t = self.sessions['level-7'], now(); n = s.result(t, self.g['run'], '500 rounds, 431 reached the mailbox\n69 rounds stopped at x=31: the sprinkler is off for only 1 second'); s.say(t + 300, 'The second sprinkler leaves only 1 second to pass. I give the snail more time there.')
         fix = s.edit(t + 900, 'levels/07-garden.json', '    { "x": 31, "on": 4, "off": 1 }', '    { "x": 31, "on": 3, "off": 2 }'); self.g.update(fix=fix, run=s.call(t + 1500, 'Bash', command='node tools/player.js --level 7 --rounds 500', description='Let the test player try level 7 for 500 rounds again'))
@@ -332,7 +332,7 @@ class Story:
         if yes: s.result(t, p, 'To snail-mail.git\n * [new branch]  level-7 -> test-page', permissionDecision=dict(source='user_temporary'))
         else: s.result(t, p, "The user doesn't want to proceed with this tool use. The tool use was rejected.", True, toolDenialKind='user-rejected', permissionDecision=dict(source='user_reject'))
         w = s.say(t + 900, 'Level 7 is on the test page.' if yes else 'I leave the level on this computer.', end=True); s.rest(t + 1000); s.live(t + 1000, 'idle'); end = 'Level 7 is finished and on the test page' if yes else 'Level 7 is finished, and it stays on this computer as you decided'
-        self.level_board(end + '. The snail reaches the mailbox in 494 of 500 rounds.', 'DONE', ('The snail reached the mailbox in 494 of 500 rounds', 'MEASURED', s.src(self.g['n'])), ('Finished', s.src(w)), page=yes); self.moment(s, 'FINISHED', 4, end, 'You allowed it' if yes else 'You said no', 'The agent ' + ('put it on the test page.' if yes else 'did not send anything.'), 'You can play it now.' if yes else 'Nothing left this computer.', s.src(p, w), 0); self.overview()
+        self.level_board(end + '. The snail reaches the mailbox in 494 of 500 rounds.', 'DONE' if yes else 'STOPPED', ('The snail reached the mailbox in 494 of 500 rounds', 'MEASURED', s.src(self.g['n'])), ('Finished' if yes else 'You said no, so it stays on this computer', s.src(w)), '' if yes else 'Tell it what to do instead'); self.moment(s, 'FINISHED', 4, end, 'You allowed it' if yes else 'You said no', 'The agent ' + ('put it on the test page.' if yes else 'did not send anything.'), 'You can play it now.' if yes else 'Nothing left this computer.', s.src(p, w), 0); self.overview()
 
     # 6. Finishes while you look.
     def saves(self):
@@ -371,7 +371,7 @@ class Story:
     def projects(self):
         """The main tasks of each project, made from the notes about its sessions. A session that was started on the page has no such notes: its task is what it was asked."""
         for folder, (name, about, stands, then) in self.PROJECTS.items():
-            ids, tasks, homes, newest = {}, [], {}, None
+            ids, tasks, homes, newest, begun = {}, [], {}, None, {}
             for s in self.sessions.values():
                 if s.folder != self.folder(folder): continue
                 b = self.store.note(s.id, 'BOARD') or {}; threads = b.get('threads', []); asks = [e for e in s.events.values() if e['k'] == R.ASK]; items, steps = [], []
@@ -379,12 +379,12 @@ class Story:
                 if not b: newest = s.id
                 for e in asks: k = f's{len(ids)}r1'; ids[k] = dict(work=s.id, ask=e['n'], t=e['t']); items.append(k)
                 for x in [x for t in threads for x in t['steps']]:
-                    k = f's{len(ids)}h1'; ids[k] = dict(work=s.id, helpers=x['helpers']); steps.append(dict(name=x['name'], result=x['result'], state=x['state'], helpers=[k]))
+                    k = f's{len(ids)}h1'; ids[k] = dict(work=s.id, helpers=x['helpers']); steps.append(dict(name=x['name'], result=x['result'], state=x['state'], helpers=[k])); begun[k] = x.get('began')
                 tasks.append(dict(id=f't{len(tasks) + 1}', name=self.GOALS.get(s.id) or R.cut(asks[0]['text'].split('\n')[0], 70), outcome=b.get('headline') or 'Your words arrived, but this demo has no agent that works on them.', state='DONE' if steps and all(x['state'] == 'DONE' for x in steps) else 'WORKING', needs='', items=items, steps=steps)); homes.update({h: [tasks[-1]['id']] for t in threads for h in t['helpers']})
             key = (projects.of_folder(self.folder(folder)) or {}).get('key') or self.folder(folder); before = {(t['id'], x['name']): x for t in (self.store.note(key, 'TASKS') or {}).get('tasks', []) for x in t['steps']}
-            for t in tasks:   # when a step was finished while the page was open, as projects.keep_steps does it
-                for x in t['steps']:
-                    y = before.get((t['id'], x['name'])); seen = x['state'] == 'DONE' and y and (y.get('seen') or y['state'] != 'DONE' and now())
+            for t in tasks:   # when a step was finished: while the page was open, as projects.ended() says it, or before, when the next one began
+                for x, z in zip(t['steps'], [*t['steps'][1:], None]):
+                    y = before.get((t['id'], x['name'])); seen = x['state'] == 'DONE' and (y.get('seen') or y['state'] != 'DONE' and now() if y else z and begun[z['helpers'][0]] or begun[x['helpers'][0]])
                     if seen: x['seen'] = seen
             self.store.set_note(key, 'TASKS', now(), 0, dict(name=name, about=about, now=stands, next=then, lead=newest, ids=ids, tip=[], tasks=tasks, homes=homes, rules=projects.RULES))
 
@@ -419,12 +419,14 @@ class Story:
         """An answer or a message from the page. It goes into the records of the invented session, as a real one would."""
         try:
             self.take(b, sent)
+        except D.Refused as e: sent.update(state=D.REFUSED, why=str(e))
         except (KeyError, TypeError, IndexError, ValueError) as e: sent.update(state=D.REFUSED, why=f'This answer cannot be read: {type(e).__name__}.')
     def take(self, b, sent):
         s = self.sessions[b['work']]; kind = b['kind']; end = lambda state, why: sent.update(state=state, why=why, t=now())
+        if kind == D.MESSAGE and s.waits: return end(D.REFUSED, 'It asks something now. Answer that first, then send your message.')
         if (kind == D.MESSAGE) == bool(s.waits) or s.waits and b.get('n') != s.waits: return end(D.REFUSED, 'It does not wait for this any more.')
         if kind == D.MESSAGE:
-            words = R.cut(b['text'], 2000); busy = s.fold.s['turn_ended'] is None; s.ask(now(), words)
+            words = D.clean(b['text']); busy = s.fold.s['turn_ended'] is None; s.ask(now(), words)
             if 'languages' in self.waiting and s.id == 'languages' and ('Yes, English names' in words or 'No, keep the German ones' in words): self.names_back('Yes, English names' in words)
             elif self.stop_team(s, words): pass
             else:
@@ -432,7 +434,7 @@ class Story:
                 s.say(now() + 600, NO_MODEL, end=not busy); busy or (s.rest(now() + 700), s.live(now() + 700, 'idle')); self.overview()
         elif kind == D.PERMISSION: self.level_answer(b['allow'] is True)
         else:
-            a = b['answers'][0]; labels = [o['label'] for o in s.events[s.waits]['questions'][0]['options']]; words = R.cut(a.get('text') or '', 2000).strip()
+            a = b['answers'][0]; labels = [o['label'] for o in s.events[s.waits]['questions'][0]['options']]; words = D.clean(a.get('text') or '')
             label = next((l for l in labels if l.lower() == words.lower().rstrip('.!')), None) if words else labels[a['options'][0] - 1]
             self.voucher_answer(label) if label else self.voucher_words(words)
         end(D.DELIVERED, 'It is in the records of the invented session. This is a demo, so no real agent got it.')
@@ -467,7 +469,9 @@ class DemoApp(App):
         return self.sent[q['id']]
     def no(self, b): raise ValueError('This is a demo. This press does nothing here.')
     def start(self, b):
-        id, text = str(b['id']), R.cut(str(b.get('text') or '').strip(), 2000); places = {self.story.folder(x) for x in self.story.PROJECTS}
+        try: id, text = str(b['id']), D.clean(b.get('text') or '')
+        except D.Refused as e: raise ValueError(str(e))
+        places = {self.story.folder(x) for x in self.story.PROJECTS}
         if b['folder'] not in places or not text: raise ValueError('This cannot be started.')
         if id not in self.sent: self.sent[id] = dict(id=id, state='STARTING', why=None, work=None, open=None, message=None, folder=b['folder'], t=now()); self.story.later(1, lambda: self.story.begin(b['folder'], text, self.sent[id]))
         return self.sent[id]

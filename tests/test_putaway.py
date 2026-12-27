@@ -44,6 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
     put_event('good', check='TEST', counts=dict(passed=72)); put_event('wrong', check='TEST', counts=dict(passed=23, failed=1), status=R.FAILED); put_event('edit', add=4, rem=1); put_event('look'); put_event('words', k='SAY', text='All is tested.')
     c.store.flush(); w = c.works[0]; of = lambda *names: c.behind(w, [dict(n=E[x]) for x in names])
     want('tests that passed', of('good', 'words'), dict(kind='TESTS_PASSED', n=72)); want('a test that failed', of('good', 'wrong', 'edit'), dict(kind='TESTS_FAILED', n=1)); want('a failure that something repaired later', of('wrong', 'edit', 'look')['kind'], 'COMMAND'); want('only words', of('words')['kind'], 'WORDS')
+    put_event('later', check='TEST', counts=dict(passed=74)); c.store.flush(); c.tests.clear(); at = c.store.event(s.id, '', E['later'])['t']; want('the tests that ran after the repair, before it was said', c.behind(w, [dict(n=E['wrong']), dict(n=E['edit'])], at + 1), dict(kind='TESTS_PASSED', n=74)); want('not the ones that ran after it was said', of('wrong', 'edit', 'look')['kind'], 'COMMAND'); want('nor for something else', c.behind(w, [dict(n=E['look'])], at + 1)['kind'], 'COMMAND')
 
 # -- the demo: who answered, and a question about a whole project ---------------------
 with tempfile.TemporaryDirectory(prefix='agentview-test-') as d:

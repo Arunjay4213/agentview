@@ -38,6 +38,7 @@ async function load(c, pid, task) {
   if (c.busy) return; leave(c); const mine = asking = { c, stop: new AbortController() }, get = q => read('/read/code', q, mine.stop.signal); c.busy = true; c.asked = Date.now(); let again = 0;
   try {
     const d = await get({ pid, task, ...(c.d ? { have: c.d.rev } : { part: 1 }) }); c.writing = d.writing; c.trouble = d.why; if (d.renewing || d.writing || d.reading?.length) again = d.writing ? 3000 : 5000;   // a newer answer is being made, or the other computer still reads
+    if (c.d && !d.files && String(c.d.away) !== String(d.away)) { c.d.away = d.away; if (c.state === 'NOTHING') draw(c); }
     if (d.reading?.length && !d.files?.length && c.state === 'READING') return;
     if (d.files && c.d?.chosen && !d.chosen && !d.why) again = 5000;   // the code changed, and its sentences are not written yet. The explained pieces stay until they are
     else if (d.files) { offer(c, { d, ch: await changeOf(d) }); if (d.part) { const all = await get({ pid, task }); fill(c, { d: all, ch: await changeOf(all) }); } }
@@ -96,7 +97,8 @@ export function mountCode(p, t) {
 /** Asks for the code the first time, and again when the project went on, soon after a task went to another state: its last change came with that. Also while the page holds still under the pointer: then `load` only offers what is new. */
 function follow() {
   if (!shown) return; if (shown.soon && Date.now() - shown.c.since >= 3000) { shown.soon = false; draw(shown.c); } const { c, p, t } = shown, q = page.live?.projects?.find(x => x.pid === p.pid), last = q?.last ?? p.last, state = q?.tasks?.find(x => x.id === t.id)?.state ?? t.state;
-  if (c.state === 'READING' && !c.busy || Date.now() - c.asked > (state === 'WORKING' || state !== c.stood ? 12_000 : 90_000) && c.last !== last) { c.last = last; c.stood = state; load(c, p.pid, t.id); }
+  const back = !!c.d?.away?.length && c.d.away.every(n => page.live?.machines?.find(m => m.name === n)?.reach === 'HERE');   // the computers that could not be asked answer again: what they have is missing here
+  if (c.state === 'READING' && !c.busy || back && Date.now() - c.asked > 5000 || Date.now() - c.asked > (state === 'WORKING' || state !== c.stood ? 12_000 : 90_000) && c.last !== last) { c.last = last; c.stood = state; load(c, p.pid, t.id); }
 }
 setInterval(() => { if (!document.hidden && document.querySelector('#main [data-slot=code]')) follow(); }, 1500);
 function draw(c) {
@@ -117,7 +119,7 @@ function nothing(c) {
   if (c.d.replaced?.length) return gone(c.d.replaced); const { p, t } = shown, all = `<a href="${to({ tid: 'code', step: null, side: null })}" data-loose>See all changed files of ${h(p.name)}</a>`;
   if (t.steps.length && t.steps.every(s => s.st === 'NEXT')) return '<h2>No changed files yet</h2><p class="muted">No step of this task has started. Files appear here as soon as an agent changes one for it.</p>';
   if (c.d.away.length) return `<h2>No changed file is known</h2><p class="muted">The records of this computer show none for this task. ${h(c.d.away.join(', '))} cannot be asked now. ${all}</p>`;
-  if (c.d.outside) return `<h2>No changed file inside of this project</h2><p class="muted">${plural(c.d.outside, 'file was', 'files were')} changed in a working copy outside of this project. ${c.d.outside === 1 ? 'It is' : 'They are'} not shown here. ${all}</p>`;
+  if (c.d.outside) return `<h2>No changed file inside of this project</h2><p class="muted">${plural(c.d.outside, 'file was', 'files were')} changed outside of this project. ${c.d.outside === 1 ? 'It is' : 'They are'} not shown here. ${all}</p>`;
   if (t.state !== 'DONE' && t.steps.some(s => s.st === 'DONE')) return `<h2>No changed file is known</h2><p class="muted">The records show no changed file for this task. ${all}</p>`;
   return t.state === 'DONE' ? `<h2>This task changed no files</h2><p class="muted">The records show no changed file that belongs to it. Is one missing? ${all}</p>` : `<h2>No changed files yet</h2><p class="muted">They appear here as soon as an agent changes one for this task. ${all}</p>`;
 }

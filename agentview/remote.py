@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 import traceback
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -53,6 +54,13 @@ READING = 45              # seconds for the code of a task. The first time, all 
 
 # How the other machine can be reached
 HERE, OFF, NEVER_REACHED = 'HERE', 'OFF', 'NEVER_REACHED'
+ASKING = 'ASKING'   # Agentview has just started and has no answer yet, but had some before. It ends with the first answer (HERE) or when none comes (OFF)
+STARTING = 'STARTING'   # its program says that it opens its store, or takes its first look
+BUSY = 'BUSY'   # its program takes the question and does not answer in time: it has too much to do, or too little memory
+WAITS = {ASKING: 'is being asked', STARTING: 'is still starting', BUSY: 'answers too slowly now'}
+def away(w):
+    """Why nothing can be asked of the computer of this work now."""
+    return f"{w.get('machine') or 'Its computer'} {WAITS.get(w.get('reach'), 'does not answer now')}"
 
 # -- what may go out, and to whom ------------------------------------------
 
@@ -110,7 +118,7 @@ class Collector:
         self.things = Things(self.store, self.work); self.codes = CodeView(self.store, home)
         home.timer, home.asks = manage.D.blocks_itself, manage.D.asks; self.ahead = set()
         self.news = threading.Condition(); self.asked = time.monotonic(); self.read_at = float('-inf'); self.stopping = False; self.problem = None; self.trouble = []   # trouble: what of the records could not be read, one sentence for each
-        self.leaves = 0; self.tidied = False; self.older = (0, []); self.due = self.scanning = False   # the sessions that are only listed, and since which version. due: somebody asked for some of them, so the next look comes at once
+        self.to_come = 0, 0; self.leaves = 0; self.tidied = False; self.older = (0, []); self.due = self.scanning = False   # the sessions that are only listed, and since which version. due: somebody asked for some of them, so the next look comes at once
 
     def work(self, sid): return self.pictures[sid].p | dict(machine='', local=True)
 
@@ -134,6 +142,8 @@ class Collector:
                 self.scanning = False
                 if not self.home.unread or self.problem: self.news.wait_for(lambda: self.stopping or self.due, min(8, max(SCAN, (time.monotonic() - t) * 10)))   # little work, and still never later than 15 seconds
                 self.news.wait_for(lambda: self.stopping or time.monotonic() - self.asked < NOBODY)   # nobody asks: read nothing, use nothing
+    @property
+    def starting(self): return self.read_at == float('-inf') and not self.problem   # nothing was looked at yet. After an update the first look goes through all that is stored, which can take minutes
     def stop(self):
         self.store.ending = True
         with self.news: self.stopping = True; self.news.notify_all()
@@ -151,7 +161,7 @@ class Collector:
         with self.news:
             if fresh.keys() != self.pictures.keys() or older != self.older[1] or bad != self.trouble or any(x.version > self.version for x in fresh.values()): self.version += 1
             if older != self.older[1]: self.older = (self.version, older)
-            self.trouble = bad; self.pictures, self.read_at = fresh, time.monotonic(); self.news.notify_all()
+            self.to_come = self.home.unread, self.home.unread_open; self.trouble = bad; self.pictures, self.read_at = fresh, time.monotonic(); self.news.notify_all()
         if self.leaves != self.store.leaves: self.leaves = self.store.leaves; self.codes.forget(); self.things.forget()   # something was deleted because its folder is left out
         if self.home.unread: return
         if not self.tidied: from . import tidy; self.tidied = True; tidy.begin(self.store, lambda: self.stopping, self.codes.raw)
@@ -177,7 +187,7 @@ class Collector:
         """The code of one task, or with no task only the names of all changed files. piece: how one piece of a file of that task came to be. The caller names sessions and says which of their agents and times belong to a task. The only file it can name is one that the task shows."""
         ids = set(map(str, d['sessions'])); works = [w for w in self.works if w['id'] in ids]; claims = [dict(id=str(c['id']), title=str(c['title']), agents=[str(a) for a in c['agents']],
             **{k: [(str(w), int(a), int(b)) for w, a, b in c[k]] for k in ('spans', 'placed', 'lost')}, steps=[(int(a), int(b)) for a, b in c['steps']], papers=[str(f) for f in c.get('papers', [])]) for c in d['claims']]
-        self.pressed(); key = ' '.join([str(d['project']), *sorted(w['id'] for w in works)]); x = d.get('piece')
+        self.pressed(); key = (str(d['project']), *sorted(w['id'] for w in works)); x = d.get('piece')
         if x: return dict(files=[], steps=self.codes.steps(key, works, claims, str(d['task']), str(x['path']), str(x['side']), int(x['first']), int(x['last'])))
         return self.codes.task(key, works, claims, str(d['task'])) if d.get('task') else self.codes.overview(key, works, claims, self.things)
 
@@ -188,19 +198,30 @@ class Collector:
             if store != self.store.id or after > self.store.seq: after = 0
             if run != self.run_id: version = -1
             while not ready() and (left := now + WAIT - time.monotonic()) > 0: self.news.wait(min(left, .3) if self.scanning else left)
-            fresh, pictures, new_version, problem, (listed, older) = self.read_at >= now - WAIT, self.pictures, self.version, self.problem, self.older
+            fresh, pictures, new_version, problem, (listed, older), to_come = self.read_at >= now - WAIT, self.pictures, self.version, self.problem, self.older, self.to_come
         with self.store.lock: gone = self.store.get(FORGOTTEN); found = self.store.after(after, PAGE)   # at the same moment: what is read anew after a deletion comes only together with the word of it
         events = [[x['sid'], clean(x['e'])] for x in found]
-        out = dict(format=FORMAT, store=self.store.id, seq=events[-1][1]['seq'] if events else after, more=len(events) == PAGE, events=events, run=self.run_id, version=version, problem=clean(problem), trouble=self.trouble, unread=self.home.unread if fresh else 0, unread_open=self.home.unread_open if fresh else 0)
+        out = dict(format=FORMAT, store=self.store.id, seq=events[-1][1]['seq'] if events else after, more=len(events) == PAGE, events=events, run=self.run_id, version=version, problem=clean(problem), trouble=self.trouble, unread=to_come[0], unread_open=to_come[1])
         # Pictures go last, so that a picture never speaks of an event that has not arrived.
         if fresh and not out['more']: out.update(version=new_version, works=list(pictures), pictures=[x.since(version) for x in pictures.values() if x.version > version])
         if fresh and listed > version: out['older'] = older   # it speaks of no event. A new page has to copy many of them, and shows the names meanwhile
         if gone: out['left_out'] = gone   # an older Agentview there does not look at it
         return out
 
+def zipped(d):
+    """An answer as compressed JSON, made part by part. With one picture sign in it, a text takes four bytes for each letter: the code of a large task was 50 MB as one text, and is 3 MB here."""
+    z = zlib.compressobj(4, zlib.DEFLATED, 31); put = lambda text: z.compress(text.encode('utf-8', 'replace')); say = lambda x: put(json.dumps(x, ensure_ascii=False))   # 31: with the head of gzip
+    if not isinstance(d, dict): return say(d) + z.flush()   # nothing was found
+    out = [put('{')]
+    for i, (k, v) in enumerate(d.items()):
+        out += [put(', ' * bool(i) + json.dumps(k) + ': ')]
+        if isinstance(v, list): out += [put('['), *(part for n, x in enumerate(v) for part in (put(', ' * bool(n)), say(x))), put(']')]
+        else: out.append(say(v))
+    return b''.join([*out, put('}'), z.flush()])
+
 class CollectServer(ThreadingHTTPServer):
     daemon_threads = True
-    def __init__(self, address, port, token, collector):
+    def __init__(self, address, port, token, collector=None):   # None: its store is still being opened. It answers already, and says that it is starting
         address = private_address(address); self.address_family = socket.AF_INET6 if ':' in address else socket.AF_INET
         self.token, self.collector = token, collector; super().__init__((address, port), Asked)
     def server_bind(self):   # the standard one also looks up the name of the address, which can take long
@@ -209,6 +230,8 @@ class CollectServer(ThreadingHTTPServer):
         if not isinstance(sys.exc_info()[1], ConnectionError): traceback.print_exc()
 
 THINGS = ('/exists', '/links', '/where', '/documents', '/commit', '/file', '/picture', '/part')   # what a text names. things.py decides what may be opened
+
+STILL_STARTING = 503, {'error': 'STARTING'}   # the whole answer until the first look is done. A page from before version 0.3.0 takes it for an error
 
 class Asked(BaseHTTPRequestHandler):
     server_version = 'Agentview'; sys_version = ''; timeout = 30
@@ -222,9 +245,10 @@ class Asked(BaseHTTPRequestHandler):
         if not self.allowed(): return
         size = self.headers.get('Content-Length') or ''
         if self.path not in ('/do', '/code', '/older', '/diff', '/whole', *THINGS) or not size.isdigit() or int(size) > (100_000 if self.path == '/do' else 3_000_000): return self.send(404, {'error': 'NOT_FOUND'})
-        c = self.server.collector
+        c = self.server.collector; sent = self.rfile.read(int(size))   # read in any case: an answer to somebody who is still sending can get lost
+        if not c or c.starting: return self.send(*STILL_STARTING)
         try:
-            d = json.loads(self.rfile.read(int(size)))
+            d = json.loads(sent)
             if d['format'] != FORMAT: return self.send(409, {'error': 'OTHER_VERSION'})
             if self.path == '/code': return self.send(200, c.code(d))   # its texts were cleaned where they were read
             if self.path == '/older': return self.send(200, c.read_older(d))
@@ -240,17 +264,18 @@ class Asked(BaseHTTPRequestHandler):
         self.send(200, dict(clean(answer), **{k: answer[k] for k in ('id', 'mark') if k in answer}))
     def do_GET(self):
         if not self.allowed(): return
-        u = urlsplit(self.path)
+        u = urlsplit(self.path); c = self.server.collector
+        if not c or c.starting: return self.send(*STILL_STARTING)
         if u.path == '/state':
             id = parse_qs(u.query).get('id', [''])[0]
             if not re.fullmatch(r'[\w-]{8,64}', id): return self.send(400, {'error': 'BAD_REQUEST'})
-            self.server.collector.pressed(); return self.send(200, dict(clean(manage.state_here(self.server.collector, id, close=True)), id=id))
+            c.pressed(); return self.send(200, dict(clean(manage.state_here(c, id, close=True)), id=id))
         if u.path != '/changes': return self.send(404, {'error': 'NOT_FOUND'})
         try: q = {k: v[0] for k, v in parse_qs(u.query).items()}; ask = q.get('store', ''), max(0, int(q.get('after', 0))), q.get('run', ''), int(q.get('version', -1))
         except ValueError: return self.send(400, {'error': 'BAD_REQUEST'})
-        self.send(200, self.server.collector.answer(*ask))
+        self.send(200, c.answer(*ask))
     def send(self, code, d):
-        body = gzip.compress(d if isinstance(d, bytes) else json.dumps(d, ensure_ascii=False).encode('utf-8', 'replace'), 4)
+        body = gzip.compress(d, 4) if isinstance(d, bytes) else zipped(d)
         self.send_response(code); self.send_header('Content-Type', 'application/octet-stream' if isinstance(d, bytes) else 'application/json'); self.send_header('Content-Encoding', 'gzip'); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
 
 # -- on the owner's machine ------------------------------------------------
@@ -258,14 +283,26 @@ class Asked(BaseHTTPRequestHandler):
 class NotUsable(Exception):
     """Something answers, but it cannot be used. The text is for the owner."""
 
+class NoConnection(OSError):
+    """Nobody listens there, or the computer is off or cannot be reached."""
+class Starting(NotUsable):
+    """The program there runs, and opens its store or takes its first look. It says so by itself, see STILL_STARTING."""
+    def __init__(self): super().__init__('It is still starting.')
+def says_starting(r, body):
+    try: return r.status == 503 and json.loads(gzip.decompress(body)) == STILL_STARTING[1]
+    except (OSError, EOFError, ValueError): return False
+
 def ask(address, port, token, **q):
     """One question. It is one plain connection to the address: it cannot start a machine, and it opens no login there."""
     c = http.client.HTTPConnection(address, port, timeout=5)   # not urllib: that would send the token through a proxy
     try:
-        c.connect(); c.sock.settimeout(WAIT + 4)
+        try: c.connect()
+        except OSError as e: raise NoConnection(str(e)) from e
+        c.sock.settimeout(WAIT + 4)
         c.request('GET', '/changes?' + urlencode(q), headers={'Authorization': f'Bearer {token}'}); r = c.getresponse(); body = r.read()
         if not (r.getheader('Server') or '').startswith('Agentview'): raise NotUsable(f'Another program answers at {address} port {port}.')
         if r.status == 403: raise NotUsable('It does not accept the token.')
+        if says_starting(r, body): raise Starting
         if r.status != 200: raise NotUsable(f'It answered with error {r.status}.')
         d = json.loads(gzip.decompress(body))
         if d.get('format') != FORMAT: raise NotUsable('It runs another version of Agentview.')
@@ -296,6 +333,7 @@ def _talk(there, method, path, body=None, wait=None):
         except (TimeoutError, socket.timeout): raise StillReading(f'{name} did not answer in time.')   # two classes before Python 3.10
         except (OSError, http.client.HTTPException): raise LineLost(f'The connection to {name} was lost.')
         if not (r.getheader('Server') or '').startswith('Agentview'): raise NotSent(f'Another program answers for {name}.')
+        if says_starting(r, got): raise NotSent(f'{name} is still starting.')
         if r.status in (404, 409, 501): raise NotSent(f'{name} runs another version of Agentview. Update it there.')
         if r.status != 200: raise NotSent(f'{name} does not accept the token.' if r.status == 403 else f'{name} did not accept this press.')
         try: return json.loads(gzip.decompress(got))
@@ -312,8 +350,9 @@ class Remote(threading.Thread):
         self.at = at; self.run_id, self.version = '', -1
         self.last = {sid: json.loads(b) for sid, b in store.rows('select sid, body from picture where machine=?', name)}
         self.listed = store.get(f'older:{name}') or []; self.asked = set()   # the old sessions there that are only listed, and those that this machine asked for
+        self.behind = set()   # sessions that are read anew there and are not ready yet. Their last picture stays
         self.silent_until = 0; self.unread, self.unread_open = int(not self.last), 0   # how many sessions are still to come, like in Home. At the start nobody knows, so it is not said that there are none
-        self.reach = OFF if at['last_seen'] else NEVER_REACHED; self.problem = None; self.trouble = []; self.ended = threading.Event()
+        self.reach = ASKING if at['last_seen'] else NEVER_REACHED; self.problem = None; self.trouble = []; self.ended = threading.Event()
 
     def run(self):
         pause, misses = 1, 0
@@ -324,7 +363,12 @@ class Remote(threading.Thread):
                 if began and self.asked: ids, self.asked = self.asked, set(); self.read_older([f'{self.machine}.{i}' for i in ids])   # it started again, and knows nothing of what was asked before
                 if not d['more']: self.ended.wait(.5)
                 continue
+            except Starting: pause = 1; misses = 0; self.waits(STARTING)
             except NotUsable as e: self.lost(str(e))
+            except (TimeoutError, socket.timeout):   # it took the question, see ask(). A computer that is off does not even do that
+                misses += 1
+                if misses > 1 and self.at['last_seen']: pause = 1; self.waits(BUSY)
+                elif misses > 1: self.lost(None)   # perhaps it never was an Agentview
             except (OSError, http.client.HTTPException, ValueError):   # one miss is normal: the program there starts again, or this machine slept
                 misses += 1
                 if misses > 1: self.lost(None)
@@ -351,6 +395,11 @@ class Remote(threading.Thread):
         news = (self.reach, self.problem, self.unread); self.reach = OFF if self.at['last_seen'] else NEVER_REACHED; self.problem = problem; self.unread = self.unread_open = 0
         if news != (self.reach, self.problem, self.unread): self.changed()
 
+    def waits(self, reach):
+        """Its program runs, but gives no picture now. The last one stays, and it is asked again soon."""
+        news = (self.reach, self.problem, self.unread); self.reach = reach; self.problem = None; self.unread = self.unread_open = 0
+        if news != (self.reach, self.problem, self.unread): self.changed()
+
     def take(self, d):
         """Events first, then the place reached. When it breaks in between, the same events come again, which changes nothing."""
         with self.store.lock:   # held until the end, so that no other thread takes our events into a write of its own that fails
@@ -358,16 +407,17 @@ class Remote(threading.Thread):
             self.store.flush()   # what could not be written the last time goes first. When that is still so, nothing more is taken
             forgot = self.store.get(f'forgot:{self.machine}') or {}; new = {sid: t for sid, t in (d.get('left_out') or {}).items() if forgot.get(sid) != t}   # their folder is left out there, or a part of what they hold
             for sid, x in new.items(): (self.store.again if x['how'] == AGAIN else self.store.leave)(f'{self.machine}.{sid}'); self.last.pop(sid, None); self.store.rows('delete from picture where machine=? and sid=?', self.machine, sid)
-            if new: self.store.set(f'forgot:{self.machine}', {**forgot, **new}); self.store.empty_log(); self.version = -1; self.changed(); return   # the next answer brings all that is still to be shown
+            if new: self.store.set(f'forgot:{self.machine}', {**forgot, **new}); self.store.empty_log(); self.version = -1; self.reach, self.problem = HERE, d['problem']; self.changed(); return   # the next answer brings all that is still to be shown
             if any('changed' in p and p['id'] not in self.last for p in d.get('pictures') or []): self.version = -1; return   # we do not have the rest of it: the next answer brings all
             for sid, e in d['events']: self.store.put(f'{self.machine}.{sid}', e)
             self.store.flush()
-            seq = d['seq']; named = False
+            seq = d['seq']; named = False; behind = self.behind
             if d.get('works') is not None:
                 d['pictures'] = [join(self.last.get(p['id']), p) for p in d['pictures']]
                 for p in d['pictures']: self.shorten(p); self.store.gone.discard(f"{self.machine}.{p['id']}")
                 if any(p['id'] not in self.last and p['tip'] and not self.store.event(f"{self.machine}.{p['id']}", '', 1) for p in d['pictures']): seq = 0   # an old session that was here before. Its events were deleted here since then, so all are copied again
-                stay = set(d['works']) | self.asked & {x['id'] for x in (self.listed if d.get('older') is None else d['older'])}   # when the program there starts again, it only lists an old session until we ask for it again. The owner can have it open
+                behind = self.last.keys() - set(d['works']) if d['unread'] else set()
+                stay = set(d['works']) | behind | self.asked & {x['id'] for x in (self.listed if d.get('older') is None else d['older'])}   # when the program there starts again, it only lists an old session until we ask for it again. The owner can have it open
                 last = {sid: p for sid, p in self.last.items() if sid in stay}; last.update((p['id'], p) for p in d['pictures'])
                 for sid in self.last.keys() - last.keys(): self.store.rows('delete from picture where machine=? and sid=?', self.machine, sid)
                 for p in d['pictures']: self.store.rows('insert or replace into picture values(?,?,?)', self.machine, p['id'], json.dumps(p, ensure_ascii=False))
@@ -376,8 +426,8 @@ class Remote(threading.Thread):
                 ids = {x['id'] for x in older}; older = older + [x for x in self.listed if x['id'] in self.asked and x['id'] not in ids and x['id'] not in self.last]
             if older is not None and older != self.listed: self.listed = older; self.store.set(f'older:{self.machine}', self.listed); named = True
             at = dict(into=self.store.id, store=d['store'], seq=seq, last_seen=int(time.time() * 1000)); self.store.set(self.key, at)
-        unread = d['unread'] or int(d['more'] and not self.last); news = d['events'] or d.get('pictures') or named or self.reach != HERE or (self.problem, self.trouble) != (d['problem'], d['trouble']) or self.unread != unread
-        self.at, self.run_id, self.version, self.reach, self.problem = at, d['run'], d['version'], HERE, d['problem']; self.trouble = d['trouble']; self.unread, self.unread_open = unread, d['unread_open']
+        unread = d['unread'] or int(d['more'] and not self.last); news = d['events'] or d.get('pictures') or named or behind != self.behind or self.reach != HERE or (self.problem, self.trouble) != (d['problem'], d['trouble']) or self.unread != unread
+        self.behind = behind; self.at, self.run_id, self.version, self.reach, self.problem = at, d['run'], d['version'], HERE, d['problem']; self.trouble = d['trouble']; self.unread, self.unread_open = unread, d['unread_open']
         if news: self.changed()
 
     def shorten(self, p):
@@ -390,11 +440,12 @@ class Remote(threading.Thread):
 
     def pictures(self):
         """Like Home.pictures(). When the machine does not answer, work that was going on has the state MACHINE_UNREACHABLE, and all else stays as last seen."""
-        out, reach, last_seen = [], self.reach, self.at['last_seen']
+        out, last_seen = [], self.at['last_seen']
         for sid, p in self.last.items():
+            reach = STARTING if self.reach == HERE and sid in self.behind else self.reach
             p = dict(p, id=f'{self.machine}.{sid}', session=sid, **{k: f'{self.machine}.{p[k]}' for k in ('started_by', 'continued') if p.get(k)}, machine=self.machine, local=False, reach=reach, seen=last_seen); d = p['decision']
             if reach != HERE and d['state'] in S.ACTIVE:
-                p['decision'] = dict(state=S.MACHINE_UNREACHABLE, why=f'{self.machine} does not answer. This is the last known picture.', since=last_seen, need=None, before=d)
+                p['decision'] = dict(state=S.MACHINE_UNREACHABLE, why=f'{self.machine} {WAITS.get(reach, "does not answer")}. This is the last known picture.', since=last_seen, need=None, before=d)
             out.append(p)
         return out
     def older(self): return [dict(x, id=f'{self.machine}.{x["id"]}', machine=self.machine) for x in self.listed]

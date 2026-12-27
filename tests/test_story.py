@@ -84,7 +84,8 @@ class Play:
         else: want(f'{at}: not stopped', not any('You stopped' in x for x in mine), mine)
         if sid == 'languages': self.languages(at, t, mine)
         if sid == 'vouchers': self.vouchers(at, p, t, mine)
-        if sid == 'level-7' and LEVEL in self.did and not asked and (how := self.did[LEVEL][0][0]) is not None and t['state'] == 'DONE': want(f'{at}: the test page', any(re.search(r'\bon the test page', x) and 'not' not in x for x in mine) == how and any(s['title'] == 'Test page' for s in t['steps']) == how, mine)
+        if sid == 'level-7' and LEVEL in self.did and not asked and (how := self.did[LEVEL][0][0]) is not None and not t.get('closed'): want(f'{at}: after a no it is not finished', how or t['state'] != 'DONE' and any(x['title'] == 'Test page' and x['st'] == 'PAUSED' for x in t['steps']), (t['state'], sts))
+        if sid == 'level-7' and LEVEL in self.did and not asked and (how := self.did[LEVEL][0][0]) is not None and t['state'] == 'DONE': want(f'{at}: the test page', any(re.search(r'\bon the test page', x) and 'not' not in x for x in mine) == how, mine)
         if sid.startswith('new-'): want(f'{at}: a new session has the name of its request', p['leads'][sid]['name'] == t['title'] and t['title'] in self.did['new'][0][0], (p['leads'][sid]['name'], t['title']))
     def languages(self, at, t, mine):
         done = [s['title'] for s in t['steps'] if s['title'] in LANGUAGES and s['st'] == 'DONE']; head = t['out']

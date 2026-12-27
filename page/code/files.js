@@ -22,7 +22,7 @@ function body(p, g) {
 }
 export function changedFiles(p) {
   if (page.past || !p.noted) return ''; const k = key(p.pid), on = page.open.has(k), id = 'changed:' + p.pid;
-  const g = on ? ask(id, `${Math.floor(p.last / 300e3)}:${turn(id)}:${p.tasks.map(t => t.id)}`, () => read('/read/changed', { pid: p.pid }).then(d => { if (d.reading.length) askLater(id); return d; })) : {}, n = g.d && new Set([...Object.values(g.d.tasks).flat(), ...g.d.files].map(f => `${f.machine || ''}:${f.path}`)).size;
+  const g = on ? ask(id, `${Math.floor(p.last / 300e3)}:${turn(id)}:${p.tasks.map(t => t.id)}:${S.P.machines?.map(m => m.reach)}`, () => read('/read/changed', { pid: p.pid }).then(d => { if (d.reading.length) askLater(id); return d; })) : {}, n = g.d && new Set([...Object.values(g.d.tasks).flat(), ...g.d.files].map(f => `${f.machine || ''}:${f.path}`)).size;
   if (coming && (g.d || g.bad)) { coming = false; setTimeout(show); }
   return html`<section class="sect allfiles" data-key="allfiles"><button class="unfold" data-${on ? 'close' : 'open'}="${k}" aria-expanded="${String(on)}">${raw('<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5L7.5 6 4 9.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>')}<span>${n ? `All ${plural(n, 'changed file')}` : 'All changed files'}</span></button>${on && html`<div>${body(p, g)}</div>`}</section>`;
 }

@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as tmp:
     want('other rounds and open steps stay', len(st(('Measure round 2 candidates', 'DONE'), ('Measure round 3 candidates', 'DONE'), ('Write the report page', 'DONE'), ('Write the report page', 'NOW'))), 4)
     want('what the owner decided stays', view.settled('You decided to publish it.'), 'You decided to publish it.')
 
-    # the orange mark
+    # the yellow mark
     marks = lambda s: [[(x['title'], x['st']) for x in t['steps']] for t in tile(s)['tasks']]
     for steps, right in (([('Measure it', 'DONE'), ('Run the baking', 'LATER')], [('Measure it', 'DONE'), ('Run the baking', 'NEEDS')]), ([('Measure it', 'DONE'), ('Run the baking', 'STOPPED'), ('Write it up', 'LATER')], [('Measure it', 'DONE'), ('Run the baking', 'NEEDS'), ('Write it up', 'NEXT')]), ([('Measure it', 'DONE')], [('Measure it', 'DONE'), ('Your answer', 'NEEDS')]), ([('Measure it', 'NOW'), ('Run the baking', 'LATER')], [('Measure it', 'NEEDS'), ('Run the baking', 'NEXT')])):
         note(loom, 'LOOM', '', [('Speed up the oven', steps)]); want(f'the mark in {steps}', marks(loom), [right])

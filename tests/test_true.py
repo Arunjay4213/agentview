@@ -54,6 +54,10 @@ want('the same step in other words', (P.same_step('Apply the first repairs', 'Ap
 want('no step twice', names(P.keep_steps([step('Reproduce the double question', 'NOW')], [step('Reproduce the double question on the model', 'NOW'), step('Apply fixes')], {})), ['Reproduce the double question on the model', 'Apply fixes'])
 want('nor when an older list had it twice', names(P.keep_steps([], [step('Reproduce the question'), step('Reproduced the question')], {})), ['Reproduce the question'])
 want('finished between two lists', [s.get('seen') for s in P.keep_steps([step('Read'), step('Build')], [step('Read'), step('Build', 'NOW')], {}, made=7)], [None, 7]); want('and it keeps that time', P.keep_steps([step('Build')], [step('Build', seen=7)], {}, made=9)[0]['seen'], 7)
+want('a step that is finished when it is first seen is new too', [(s['name'], s.get('seen')) for s in P.keep_steps([step('Read'), step('Draw')], [step('Read'), step('Build', 'NOW')], {}, made=7)], [('Read', None), ('Draw', 7)])
+short = dict(ids=dict(r1=dict(work='A', ask=1, t=1)), moved={}, tasks=[task('Draw the page', ['r1'], [step('Draw')], state='DONE', id='t1')]); more = dict(r1=dict(work='A', ask=1, t=1), r2=dict(work='A', ask=2, t=2)); at = lambda *ts: [(s['name'], s.get('seen')) for t in P.keep_ids(dict(tasks=list(ts)), more, short, 7)['tasks'] for s in t['steps']]
+want('asked for and finished between two lists', at(task('Draw the page', ['r1'], [step('Draw')], state='DONE'), task('Write the guide', ['r2'], [step('Write')], state='DONE')), [('Draw', None), ('Write', 7)]); want('an old request in a new task is nothing new', at(task('Something else', ['r1'], [step('Draw')], state='DONE')), [('Draw', None)])
+short['tasks'][0]['steps'] = [step('Draw', seen=5), step('Colour', 'NOW')]; want('a new request does not take the time away', at(task('Draw the page', ['r1', 'r2'], [step('Draw'), step('Colour'), step('Print')])), [('Draw', 5), ('Colour', 7), ('Print', None)])
 
 # -- sentences -----------------------------------------------------------------------
 want('a decision of the owner has its own place', view.settled('The course is finished and no agent is running. Publishing the page is still open for you to decide.'), 'The course is finished and no agent is running.')
@@ -62,6 +66,10 @@ want('nothing about gaps in the records', (view.seen('Four testers ran; their re
 
 want('letter by letter as it was written', [view.settled(x + ' The choice between red and blue waits for your answer.') for x in ('src/app.py is written and tested.', 'npm test passes on both computers.', 'v0.1.5 is released, e.g. for the shop.')], ['src/app.py is written and tested.', 'npm test passes on both computers.', 'v0.1.5 is released, e.g. for the shop.'])
 want('what comes after a sentence that goes can speak about it', view.settled('The study has finished and nothing is running. The report and five drafts wait for your decision. None were applied.'), 'The study has finished and nothing is running.'); want('nothing is mended', (view.settled('It is built, e.g. with your approval. More follows.'), view.settled('Your decision is needed on red or blue. Then it goes on.')), ('', ''))
+
+want('the page counts the subagents', [view.counted(x) for x in ('Four blind tasters liked the rye. Four fresh testers tried it.', 'It was read by three reviewers.', 'Four of ten auditors finished: a burnt crust. The oven is hot.', 'The list shows 3 agents at once.', 'One helper found the leak.', 'Three loaves and two pies.')],
+    ['Four blind tasters liked the rye. Fresh testers tried it.', 'It was read by reviewers.', 'The oven is hot.', 'The list shows 3 agents at once.', 'One helper found the leak.', 'Three loaves and two pies.'])
+want('a moment that has passed', [view.overtaken(x) for x in ('The oven door is repaired in a copy. It closes.', 'It is ready to merge.', 'The tests run in a copy of the shop.')], ['It closes.', '', 'The tests run in a copy of the shop.'])
 
 # -- a task that an agent began itself ---------------------------------------------------
 ids = {'r': dict(work='A', ask=1, t=0), 'c': dict(work='A', changes=[5 * MIN, 6 * MIN], t=6 * MIN), 'h': dict(work='A', helpers=['one']), 'd': dict(work='B', changes=[5 * MIN, 6 * MIN], t=6 * MIN)}; starts = dict(one=4 * MIN)

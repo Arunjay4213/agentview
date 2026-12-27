@@ -123,6 +123,13 @@ def ends(s, n, from_env=False):
 def said_(e, text):
     """What is remembered of the last message. A long one is stored without its end, and a question to the owner stands there."""
     return dict(t=e['t'], n=e['n'], text=e['text'], **(dict(end=redact(text[-5500:])[-1500:]) if e['text'].endswith('…') and len(e['text']) >= 6000 else {}))
+def handed_back(i):
+    """What a helper of a workflow returns is data for a program. In words: what it calls serious, else its own sentence about it, else the first of its results."""
+    words = lambda x: next((v.strip() for v in (x.values() if isinstance(x, dict) else [x]) if isinstance(v, str) and len(v.strip()) > 11 and ' ' in v.strip()), '')
+    if not isinstance(i, dict): return ''
+    rows = [x for v in i.values() if isinstance(v, list) for x in v if words(x)]
+    grave = [words(x) for x in rows if isinstance(x, dict) and any(isinstance(v, str) and v.upper() in ('CRITICAL', 'SERIOUS', 'SEVERE', 'HIGH', 'BLOCKER') for v in x.values()) and not any(x.get(k) is False for k in ('real', 'valid', 'confirmed'))]
+    return cut(f"Serious: {' '.join(grave)}" if grave else words(i) or ' '.join(map(words, rows)), 2000)
 def order_of(text):
     """What a helper of a workflow has to do. The harness puts its own words around it."""
     return re.sub(r'(?m)^  ', '', text.partition('task text follows:')[2] or text.partition('\n')[2]).strip() or text
@@ -159,6 +166,10 @@ def describe(name, i):
     if name == 'TaskStop': return 'Stop background work', '', None
     return i.get('description') or name.split('__')[-1].replace('_', ' '), cut(i, 400), f
 
+def code_named(command):
+    """The files of code that a command names, without those in scratch folders and behind variables."""
+    from .code import CODE
+    return [f for f in re.findall(r'[\w@+./-]+\.\w+', re.sub(r'(?:\$\w+|\$\{\w+\}|(?<![\w.])/tmp)/[\w@+./-]*', ' ', command)) if CODE.search(f)]
 def patch_counts(patch):
     add = rem = 0
     for h in patch or []:
@@ -237,9 +248,11 @@ class Fold:
         try: r = record(line)
         except ValueError: self.s['bad'] += 1; return False
         self.ref = [off, len(line)]
-        try: self.record(r)
+        try:
+            self.record(r)
+            if r.get('type') in ('user', 'assistant'): self.s['strange'] = 0
         except (KeyError, TypeError, AttributeError, ValueError, IndexError, ArithmeticError, RecursionError) as e:   # a changed format must not stop the reader
-            key = f"{r.get('type')}:{type(e).__name__}"; self.s['unknown'][key] = self.s['unknown'].get(key, 0) + 1
+            key = f"{r.get('type')}:{type(e).__name__}"; self.s['unknown'][key] = self.s['unknown'].get(key, 0) + 1; self.s['strange'] = self.s.get('strange', 0) + 1
         return True
 
     def emit(self, k, t, **f):
@@ -265,7 +278,7 @@ class Fold:
         elif kind == 'queue-operation': self.queue(r, t)
         elif kind == 'continued-in': s['continued'] = r.get('continuedInSessionId')
         elif kind == 'attachment': self.attachment(r.get('attachment') or {}, t)
-        elif kind not in KNOWN and not str(kind).startswith(SKIP_TYPES): s['unknown'][str(kind)] = s['unknown'].get(str(kind), 0) + 1
+        elif kind not in KNOWN and not str(kind).startswith(SKIP_TYPES): s['unknown'][str(kind)] = s['unknown'].get(str(kind), 0) + 1; s['strange'] = s.get('strange', 0) + 1   # strange: how many since the last message that could be read
 
     def aside(self, r, kind):
         """Is this no work, but something that Claude Code writes for itself, such as when it shortens a conversation that rests? A summary can also carry a time from hours before."""
@@ -302,6 +315,10 @@ class Fold:
             elif any(BUILD.match(x) for x in runs): e['check'] = 'BUILD'
             w = [n for n, rx in WEIGHTY if rx.search(c)]
             if w: e['weighty'] = w
+            if len(c) > 1500:   # only the beginning of it is kept: whether it writes, and which files, is decided here on all of it
+                from .code import WRITES
+                e['writes'] = [cut(f, 300) for f in dict.fromkeys(code_named(c))][:40] if WRITES.search(c) else []
+        if name == 'StructuredOutput': s['gave'] = handed_back(i)
         if name == 'AskUserQuestion': e['questions'] = redact_all(questions_in(i.get('questions')))
         if name in ('Edit', 'Write'):
             old, new = (i.get('old_string') or '').split('\n') if i.get('old_string') else [], (i.get('new_string') or i.get('content') or '').split('\n')

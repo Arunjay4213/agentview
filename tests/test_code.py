@@ -42,7 +42,7 @@ for x, y in (('cat page/app.js | head', 1), ('sed -n 1,9p app.js', 1), ("sed -i 
 # -- a copied program: only what was changed after the copy is work. Invented records
 class Rows:
     def __init__(self, calls): self.calls = calls
-    def rows(self, *_): return [('', e['n'], json.dumps(e)) for e in self.calls]
+    def through(self, *_): return [('', e['n'], 0, json.dumps(e)) for e in self.calls]
 old_text = 'def shop():\n    open_the_door()\n    greet_the_guest()\n    sell_a_loaf()\n    count_the_money()\n    close_the_door()\n'; new_text = old_text.replace('    sell_a_loaf()\n', '    sell_a_loaf()\n    say_thank_you()\n    wave_goodbye()\n')
 calls = [dict(n=1, t=3000, end=3100, k='CALL', tool='Bash', status='OK', detail='cp -r app copy', title='copy'), dict(n=2, t=5000, end=5100, k='CALL', tool='Bash', status='OK', detail="python3 - <<'E'\np = 'copy/shop.py'; s = open(p).read()\ns = s.replace('sell_a_loaf()', 'sell_a_loaf()\\n    say_thank_you()')\nopen(p, 'w').write(s)\nE", title='thank you'), dict(n=3, t=6000, end=6100, k='CALL', tool='Bash', status='OK', detail="cat copy/shop.py | head -3", title='look')]
 snap = lambda t, text, how: dict(t=t, text=text, how=how, by=None)
@@ -55,7 +55,7 @@ check('who it was is not known: no task gets it', C.tasks_of((by, False), three)
 # -- a task whose lines were all replaced later: nothing of it is in the code, and the page says in which file it was
 class Known: known = {}; between = staticmethod(lambda a, b: C.changes(C.lines(a), C.lines(b)))
 Known.known = {n: [ts, [([by[0]], True), ([], False)], C.weave(ts)] for n, ts in {'/p/a.py': ['x\n', 'x\none\ntwo\n', 'x\nother\n'], '/p/b.py': ['x\n', 'x\none\n', 'x\none\ny\n']}.items()}
-got = C.replaced(Known, sorted(Known.known), three, 't0'); check('lines that were replaced later', got == [dict(path='/p/a.py', work='W', n=2)] and C.replaced(Known, sorted(Known.known), three, 't1') == [], got)
+Known.cloth = staticmethod(lambda path: Known.known[path][2]); got = C.replaced(Known, sorted(Known.known), three, 't0'); check('lines that were replaced later', got == [dict(path='/p/a.py', work='W', n=2)] and C.replaced(Known, sorted(Known.known), three, 't1') == [], got)
 
 # -- a file that is no code is shown when an agent wrote it itself, and one with a secret in its name never
 edits = [('/p/texts/de.json', '{}\n'), ('/p/.env', 'KEY=1\n'), ('/p/deploy.pem', 'x\n'), ('/p/picture.png\n', 'x\n'), ('/tmp/try.py', 'x = 1\n'), ('/p/shop.py', 'x = 1\n')]
@@ -92,7 +92,7 @@ kept.kept[hash('one\ntwo')] = got[2]; check('two texts with the same hash stay t
 kept = C.Lines(); page = [f'line {i} of a long page, with some words so that it is as long as lines are' for i in range(1000)]; versions = ['\n'.join(page[:k] + [f'changed in version {k}'] + page[k + 1:]) for k in range(300)]
 tracemalloc.start(); held = [kept.keep(t) for t in versions]; size = tracemalloc.get_traced_memory()[0]; tracemalloc.stop(); check('many versions of a long file take little memory', size < sum(map(len, versions)) / 10, (size, sum(map(len, versions))))
 between = lambda a, b: C.changes(C.Lines.marks(a), C.Lines.marks(b)); check('the lines are followed in kept texts as in the texts themselves', C.weave(held[:20], between, kept.of) == C.weave(versions[:20]))
-there = C.blobs; C.blobs = lambda top, names: asked.update(names) or [n + '!' for n in names]; asked.clear(); keep = C.Copies.__new__(C.Copies); keep.blobs, keep.much = {}, 0
+there = C.blobs; C.blobs = lambda top, names: asked.update(names) or [n + '!' for n in names]; asked.clear(); keep = C.Copies.__new__(C.Copies); keep.blobs, keep.gits, keep.much = {}, {}, 0
 got = [(keep.committed('/r', ['aa:shop.py', 'HEAD:shop.py']), keep.squeeze())[0] for _ in range(3)]; check('a file of a commit is read once, and the newest one again', asked['aa:shop.py'] == 1 and asked['HEAD:shop.py'] == 3 and got == [['aa:shop.py!', 'HEAD:shop.py!']] * 3, (asked, got))
 check('between two readings it is held compressed', [type(t) for t in keep.blobs.values()] == [bytes] and keep.much == len('aa:shop.py!'), keep.blobs)
 most, C.GIT_MAX = C.GIT_MAX, 4; keep.committed('/r', ['bb:shop.py']); check('too much of it is forgotten', keep.blobs == {} and keep.much == 0, (keep.blobs, keep.much)); C.GIT_MAX = most; C.blobs = there
@@ -120,9 +120,24 @@ with tempfile.TemporaryDirectory() as top:
     for i in range(12): open(top + '/data.json', 'w').write(f'{i}\n' + 'x' * 199_990); open(top + '/big.json', 'w').write('y' * (C.TEXT_MAX + 1)); open(top + '/a.py', 'w').write(f'a = {i}\n'); run('add', '-A'); run('commit', '-qm', str(i))
     hs = run('log', '--reverse', '--format=%H').split(); got = C.blobs(top, [h + ':data.json' for h in hs]); check('the first and the newest versions of a file', [i for i, x in enumerate(got) if x] == [0, 8, 9, 10, 11] and all(x.startswith(f'{i}\n') for i, x in enumerate(got) if x), [x and x[:3] for x in got])
     check('what is too large or not there is left out', C.blobs(top, [hs[0] + ':a.py', hs[3] + ':big.json', hs[5] + ':none.py', hs[7] + ':a.py']) == ['a = 0\n', None, None, 'a = 7\n']); C.GIT_MAX = most
+# an agent changes files through links: the page shows them under the name that git knows. One that leads out of the project is only counted
+from invented import MIN, NOW, Session, live
+from agentview.app import App; from agentview.projects import short_id; from agentview.sources import Home; from agentview import store as ST
+for repo in (False, True):
+    with tempfile.TemporaryDirectory() as top:
+        F = top + '/soap'; os.makedirs(F + '/lib'); s = Session(top + '/claude', F); s.ask(NOW - 30 * MIN, 'Change the settings.')
+        for f, t in (('AGENTS.md', 'Be kind.\n'), ('real_config.py', 'A = 1\n'), ('lib/box.py', 'b = 1\n'), ('../away.py', 'c = 1\n'), ('.env', 'KEY=1\n')): open(f'{F}/{f}', 'w').write(t)
+        for f, t in (('CLAUDE.md', 'AGENTS.md'), ('config.py', 'real_config.py'), ('src', 'lib'), ('out.py', '../away.py'), ('keys.py', '.env')): os.symlink(t, f'{F}/{f}')
+        if repo: git = lambda *a: subprocess.run(['git', '-C', F, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', *a], check=True, capture_output=True); git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'first')
+        for f in ('CLAUDE.md', 'config.py', 'src/box.py', 'out.py', 'keys.py'):
+            old = open(f'{F}/{f}').read(); new = old + 'More = 2\n'; open(f'{F}/{f}', 'w').write(new); s.tool(NOW - 20 * MIN, NOW - 19 * MIN, 'Edit', data=dict(filePath=f'{F}/{f}', oldString=old, newString=new, originalFile=old), file_path=f'{F}/{f}', old_string=old, new_string=new)
+        s.say(NOW - 10 * MIN, 'Done.'); live(top + '/claude', s); store = ST.Store(); app = App(Home(top + '/claude', store=store), store, '', opener=False); app.tick(); q = dict(pid=short_id(app.works[0]['project']['key'])); d = app.changed(q)
+        got = sorted((os.path.basename(f['path']), f['add'], f['rem']) for f in [*d['files'], *(f for t in d['tasks'].values() for f in t)]); check(f'files that were changed through a link, repository: {repo}', got == [('AGENTS.md', 1, 0), ('box.py', 1, 0), ('real_config.py', 1, 0)], got)
+        t = app.project(q)['tasks'][0]['id']; c = app.code(dict(q, task=t)); check('and in the code of the task', (sorted(f['name'] for f in c['files']), c['outside']) == (['AGENTS.md', 'lib/box.py', 'real_config.py'], 1), (sorted(f['name'] for f in c['files']), c['outside']))
+        l = app.codes.loose(app.works[0]['project']['key'], app.works, [], app.things); check('without a task it stands there too, and it opens', [(f['name'], app.thing(dict(id=f['work'], path=f['path']))['kind']) for f in sorted(l, key=lambda f: f['name'])] == [('AGENTS.md', 'MARKDOWN'), ('lib/box.py', 'TEXT'), ('real_config.py', 'TEXT')], l); store.db.close()
 # nobody looks at the code any more: what was kept in memory for it goes
 import tempfile; from agentview import codeview; from agentview.store import Store
 with tempfile.TemporaryDirectory() as tmp:
-    codes = codeview.CodeView(Store(tmp + '/db'), None); C.only_reads('cat a.py', 'a.py'); codes.names['x'] = 1; codes.look([]); check('memory is given back', (len(codes.names), C.only_reads.cache_info().currsize, C._script.cache_info().currsize) == (0, 0, 0))
+    codes = codeview.CodeView(Store(tmp + '/db'), None); codes.names['x'] = 1; codes.look([]); check('memory is given back', not codes.names)
 if bad: print('\n'.join(dict.fromkeys(bad))); sys.exit(1)
 print('code: all right')

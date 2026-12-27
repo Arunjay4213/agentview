@@ -37,13 +37,14 @@ Sentences from before stay.
 
 **It keeps in `~/.local/state/agentview`**
 
-- The text of your sessions. It is deleted 30 days after the last record of a session. The text from a second computer stays as long as that computer is linked.
+- The text of your sessions. It is deleted 30 days after the last record of a session. A session that you opened stays until Agentview is started again. The text from a second computer stays as long as that computer is linked.
 - The sentences, what you asked and sent on the page, and earlier states of the page. They stay until you delete the cache.
 - Copies of code and text files that an agent changed or named. A copy goes after 30 days, apart from the last one of a file that still exists. `.env` files, key files and files with a name such as `secrets.yml` are not copied.
 - The list of the folders that you left out.
+- The secret token for a second computer.
 
 Known passwords and keys are removed from the text and the copies before they are written.
-- The secret token for a second computer.
+What you type on the page and do not send stays in that browser tab until you close it.
 
 **A second computer**
 

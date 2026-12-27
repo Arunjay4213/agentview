@@ -25,7 +25,7 @@ async function demo(size, run) {
 const uri = file => `data:image/png;base64,${readFileSync(file).toString('base64')}`;
 /** An empty drawing board of its own for each part, so that all parts can be made at the same time. */
 async function board() {
-  const p = await (await browser()).newPage({ viewport: { width: 1400, height: 1200 }, deviceScaleFactor: SCALE }); await p.goto('file://' + path.join(here, 'stage.html')); await p.evaluate(() => Promise.all(['400 16px Geist', '600 16px Geist', '16px "Geist Mono"'].map(f => document.fonts.load(f))));
+  const p = await (await browser()).newPage({ viewport: { width: 1400, height: 1200 }, deviceScaleFactor: SCALE }); await p.goto('file://' + path.join(here, 'stage.html')); await p.evaluate(() => Promise.all(['400 16px Archivo', '700 16px Archivo', '16px "Geist Mono"'].map(f => document.fonts.load(f))));
   const draw = async (o, file) => { await p.evaluate(o => show(o), o); await p.evaluate(() => Promise.all([...document.images].map(i => i.decode()))); await p.locator('#stage').screenshot({ path: file, omitBackground: !o.solid }); };
   return { pointer: (x, y, down) => p.evaluate(([x, y, d]) => pointer(x, y, d), [x, y, down]), draw };
 }

@@ -28,7 +28,7 @@ FOLDER = r'(?:~/|\.{0,2}/)?(?:(?:[\w@+]|(?<=/)-)[\w.@+-]*/)+(?![\w*<{$])'
 TOKEN = re.compile(rf'(?P<url>https?://[^\s<>"\'`)\]]+[\w/#=&%-]|(?<![\w./:@-])github\.com/[\w.-]+/[\w./#-]*\w|(?<![\w.:/@-])(?:127\.0\.0\.1|localhost):\d{{2,5}}\b(?:/[^\s<>"\'`)\]]*[\w/#=&%-]|/)?)|(?P<number>(?:(?<![\w.-])(?P<repo>[\w.-]+/[\w.-]+))?#\d{{1,6}}\b)|(?P<commit>(?<![0-9a-f]-)(?!(?<=-)[0-9a-f]{{17}}\b)\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{{7,40}}\b(?!-[0-9a-f]{{4}}\b))|(?P<path>(?<![\w/.~-]){PATH})|(?P<folder>(?<![\w/.~:-]){FOLDER})')
 LIKELY = re.compile(r'(?<!\S)(?:[^\s/.#]*[/.#]\S*|(?=\S*?[0-9a-f]{7})\S+|\S*?(?:Makefile|Dockerfile|Justfile|LICENSE|localhost:\d)\S*)')   # a word in which TOKEN can find something. Looking at these only is many times faster
 def tokens(text): return (m for w in LIKELY.finditer(text) for m in TOKEN.finditer(text, w.start(), w.end()))
-BARE = re.compile(r'(?<![\w/.~:@-])(?:~/(?:(?:\.?[\w@+]|(?<=/)-)[\w.@+-]*/)*|(?:\.{0,2}/)?(?:(?:\.?[\w@+]|(?<=/)-)[\w.@+-]*/)+)[\w@+-][\w.@+-]*(?![\w/*<{$(])')   # src/page: a folder when there is one, otherwise only words
+BARE = re.compile(r'(?<![\w/.~:@-])(?:~/(?:(?:\.?[\w@+]|(?<=/)-)[\w.@+-]*/)*|(?:\.{0,2}/)?(?:(?:\.?[\w@+]|(?<=/)-)[\w.@+-]*/)+)[\w@+-][\w.@+-]*(?![\w/*<{$(@+-]|\.\w)')   # src/page: a folder when there is one, otherwise only words
 CD = re.compile(r'(?:^|[;&|\n]\s*)cd\s+["\']?([^\s;&|"\']+)')   # where a command goes first
 HUB = re.compile(r'github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git\b|(?=[/\s"\'#)>,]|$))(?:/(pull|issues|commit)/([0-9a-f]+))?')
 LISTED = re.compile(r'^([0-9a-f]{7,12}) (\S.+)$', re.M)   # git log --oneline, right after a commit
@@ -52,7 +52,7 @@ class Index:
     MERGED = re.compile(r'\bMerged? pull request (?:[\w.-]+/[\w.-]+)?(#\d+)')
     def read(self):
         self.store.flush(); old = self.seq
-        for seq, body in self.store.rows('select seq, body from event where sid=? and seq>? order by seq', self.sid, self.seq): self.seq = seq; self.take(json.loads(body))
+        for *_, seq, body in self.store.through(self.sid, 'seq', self.seq + 1): self.seq = seq; self.take(json.loads(body))
         return self.seq != old
     def end(self, kind, path):
         """Names are looked up by their last part, so that a session with thousands of them stays quick."""
@@ -199,7 +199,9 @@ class Things:
     def index(self, sid):
         with self.lock:
             if sid not in self.indexes:
-                if len(self.indexes) > 40: self.indexes.pop(next(iter(self.indexes)))
+                while len(self.indexes) > 40:   # the oldest ones go. One that the picture needs comes to the end instead: it would be read again at once
+                    old = next(iter(self.indexes)); x = self.indexes.pop(old)
+                    if self.shown(old): self.indexes[old] = x; break
                 self.indexes[sid] = Index(self.store, sid, (self.work_of(sid) or {}).get('folder') or '')
             x = self.indexes[sid]
         with x.lock:   # each session has its own: a large one that is read for the first time holds up no other one
@@ -207,6 +209,9 @@ class Things:
             new = [h for h in list(x.made) if h not in x.opened]; x.opened.update(new)   # before the lock goes, so that this happens once
         if new: self.committed(sid, x, new)
         return x
+    def shown(self, sid):
+        try: return bool(self.work_of(sid))
+        except KeyError: return False   # also NotThere
     def ready(self, sid):
         """Were the names of this session read before? Then only what is new since then has to be read."""
         x = self.indexes.get(sid); return bool(x and x.looked is not None)
@@ -550,7 +555,9 @@ class Things:
             return d
         if not path.startswith('/'): path = next(iter(self.exists(w, self.may(w, path))), path)   # only a name, from a text that is older than the file
         if not self.may(w, path): raise NotThere(path)
-        if not w.get('local', True): d = dict(kind='AWAY', why=f"{w['machine']} does not answer now, so this file cannot be read.")
+        if not w.get('local', True):
+            from .remote import away   # it imports this module
+            d = dict(kind='AWAY', why=f'{away(w)}, so this file cannot be read.')
         else: d = self.read(w, path, near)
         x = self.index(w['id']).touched.get(path) or {}; r = x.get('wrote'); d.update(path=path, name=path.rstrip('/').rsplit('/', 1)[-1], wrote=r, read=x.get('read'))
         if r: d['edits'] = [dict(n=n, agent=a, t=e['t'], add=e.get('add', 0), rem=e.get('rem', 0)) for a, n, b in self.store.rows("select agent, n, body from event where sid=? and k='CALL' and body like '%\"add\":%' and instr(body, ?) order by t desc limit 30", w['id'], json.dumps(path, ensure_ascii=False)) for e in [json.loads(b)] if e.get('file') and os.path.normpath(e['file']) == path]
@@ -559,10 +566,13 @@ class Things:
         return d
 
     def read(self, w, path, near=''):
-        p = self.real(w, path)
-        if not p: return dict(kind='GONE', why=f"This {'folder' if path.endswith('/') else 'file'} is not there any more." if not os.path.exists(path) else f'This file has more than {FILE_MAX // 1_000_000} MB, too much for this page.' if os.path.isfile(path) and os.path.getsize(path) > FILE_MAX else 'This may not be shown: it can hold secrets, or it leads to a place that no agent of this session opened.')
+        p = self.real(w, path); what = 'folder' if path.endswith('/') else 'file'
+        try: os.stat(path); there = True
+        except PermissionError: return dict(kind='GONE', why=f'Your user may not read this {what}.')   # a folder above it is closed
+        except (OSError, ValueError): there = False
+        if not p: return dict(kind='GONE', why=f'This {what} is not there any more.' if not there else f'This file has more than {FILE_MAX // 1_000_000} MB, too much for this page.' if os.path.isfile(path) and os.path.getsize(path) > FILE_MAX else 'This may not be shown: it can hold secrets, or it leads to a place that no agent of this session opened.')
         try: return self.listing(w, path, p) if path.endswith('/') else self.reading(path, p, near)
-        except PermissionError: return dict(kind='GONE', why=f"Your user may not read this {'folder' if path.endswith('/') else 'file'}.")
+        except PermissionError: return dict(kind='GONE', why=f'Your user may not read this {what}.')
     def reading(self, path, p, near):
         low, st = p.lower(), os.stat(p); d = dict(size=st.st_size, t=int(st.st_mtime * 1000))
         if low.endswith(PICTURE): return dict(d, kind='PICTURE')
@@ -575,13 +585,16 @@ class Things:
     def listing(self, w, path, p):
         """What lies in a folder, and its README when it has one."""
         out, hidden, odd, x, away = [], [], [], self.index(w['id']), not inside(path.rstrip('/'), w['folder'])
-        for e in sorted(os.scandir(p), key=lambda e: (not e.is_dir(), e.name.lower())):
-            full = path + e.name + ('/' if e.is_dir() else ''); name = os.fsencode(e.name).decode('utf-8', 'replace')
+        def is_dir(e):
+            try: return e.is_dir()
+            except OSError: return False   # a link that leads to itself
+        for e in sorted(os.scandir(p), key=lambda e: (not is_dir(e), e.name.lower())):
+            full = path + e.name + ('/' if is_dir(e) else ''); name = os.fsencode(e.name).decode('utf-8', 'replace')
             if name != e.name: odd.append(name.replace('\ufffd', '?')); continue   # its name is no text, so no page and no record can name the file
-            if away and full not in (x.dirs if e.is_dir() else x.touched): hidden.append(e.name); continue   # outside of the folder of the work, even the names are not shown
+            if away and full not in (x.dirs if is_dir(e) else x.touched): hidden.append(e.name); continue   # outside of the folder of the work, even the names are not shown
             if e.name.startswith('.') or e.name in ('node_modules', '__pycache__') or not self.real(w, full): continue
             if not self.may(w, full): hidden.append(e.name); continue   # in no record
-            out.append(dict(name=e.name, path=full, size=None if e.is_dir() else e.stat().st_size, page=e.name.lower().endswith(('.html', '.htm'))))
+            out.append(dict(name=e.name, path=full, size=None if is_dir(e) else e.stat().st_size, page=e.name.lower().endswith(('.html', '.htm'))))
         me = next((x for x in out if x['name'].lower() == 'readme.md'), None); more = self.read(w, me['path']) if me else {}
         return dict(kind='FOLDER', items=out[:300], hidden=len(hidden), left=[] if away else hidden[:12], odd=[] if away else odd[:12], text=more.get('text', ''), line=0)   # it opens at its top, where the files are
 

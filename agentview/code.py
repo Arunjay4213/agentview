@@ -14,11 +14,13 @@ import concurrent.futures
 import difflib
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
 import stat
 import subprocess
+import sys
 import threading
 import time
 import zlib
@@ -204,6 +206,7 @@ class Copies:
         """A project was read. The next reading comes much later, so that what is remembered of the commits waits for it compressed, as bytes."""
         for k, t in list(self.blobs.items()):
             if isinstance(t, str) and k in self.blobs: self.blobs[k] = zlib.compress(t.encode(), 1)
+        for k in [k for k, x in list(self.gits.items()) if time.time() - x[0] > 60]: self.gits.pop(k, None)   # too old to be used again. The time in its name moves on with the work, so that nothing would replace it
     def forget(self): self.blobs.clear(); self.much = 0
     def changed_in_git(self, top, since, root=None, branch='HEAD'): return {(root or top) + '/' + n for c in self.commits(top, since, branch) for n in c[3]} if top else set()
 
@@ -281,7 +284,7 @@ def written_whole(command, folder):
         if p: out.append((p, body))
     return out
 NAMES = re.compile(r'[\w@+-]*\.[\w.@+-]*\w|(?<![\w@+-])[A-Z]\w+(?![\w.@+-])')   # with an ending, or like Makefile
-@functools.lru_cache(maxsize=100_000)
+@functools.lru_cache(maxsize=8_000)
 def _names_code(name): return bool(CODE.search(name))
 PATCH = re.compile(r'\b(?:patch|git\s+(?:-C\s+\S+\s+)?apply)\b([^\n;|&]*)')
 def patched(text, folder):
@@ -305,9 +308,9 @@ def paths_in(text, folder, also=()):
         while cds and cds[0].end() <= m.start():
             d = cds.pop(0)[1].strip('\'"'); base = None if '$' in d or base is None and d[:1] not in '/~' else os.path.normpath(os.path.join(base or '/', os.path.expanduser(d)))
         t = m[0].rstrip('.')
-        if _names_code(t) or t.rsplit('/', 1)[-1] in also: out.add((t, None if m.start() and text[m.start() - 1] in '$}' or base is None and t[:1] not in '/~' else _whole(base or '/', t)))
+        if ('.' in t or t.endswith('file')) and _names_code(t) or t.rsplit('/', 1)[-1] in also: out.add((t, None if m.start() and text[m.start() - 1] in '$}' or base is None and t[:1] not in '/~' else _whole(base or '/', t)))
     return out
-@functools.lru_cache(maxsize=60_000)
+@functools.lru_cache(maxsize=4_000)
 def _whole(base, name): return os.path.normpath(os.path.join(base, os.path.expanduser(name)))
 HERE = re.compile(r'''<<-?\s*(['"]?)(\w+)\1[^\n]*\n(.*?)(?:\n\2(?=\n|$)|\Z)''', re.S)
 SETS = re.compile(r'''(?:^|[;&\n(]\s*|export\s+)([A-Za-z_]\w*)=(["']?)(~?/[^\s;&|"'$`*?()<>]*)\2(?=[\s;&]|$)''')
@@ -329,11 +332,15 @@ SCRIPT = re.compile(r'<<|\b(?:python[\d.]*|node|ruby|perl|php|(?:ba|z|da)?sh)\s+
 DOES = re.compile(r'''\bopen\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*,\s*(?:mode\s*=\s*)?['"][rbt]*[wax+]|\bopen\([^)\n]*,\s*[A-Za-z]|\.write|write_|writeFile|appendFile|copyFile|\bdump\(|\bsave|\bto_\w+\(|unlink|rename|\.replace\([^,()]*\)|shutil|subprocess|os\.|system|spawn|exec|popen|check_call|check_output|\brun\(|\bimport_module|\b(?:ba|z|da)?sh\b\s*(?:<<|-)|\b(?:patch|tee|ed|ex|vim?)\b|git\s+apply|sed\s+(?:-\w+\s+)*-i|perl\s+-\w*i''', re.I)   # what a script can change a file with. One word of these, and the script counts as one that writes
 USES = re.compile(r'''(?m)(?:^|[;'"])\s*(?:import|from)\s+([\w.]+)|\brequire\(\s*['"]([^'"]*)|\bfrom\s+['"]([^'"]+)''')
 HARMLESS = set('json re yaml csv sqlite3 collections math itertools datetime time glob pathlib ast tomllib hashlib statistics difflib textwrap random string functools typing sys struct base64 zlib gzip fs path node:fs node:path util node:util'.split())   # any other module can hold a function that writes
-@functools.lru_cache(maxsize=60_000)
+_scripts = {}   # hash of a command -> what _script() found out. The texts themselves would take a hundred times the room
 def _script(text):
     """Is a command a script, and can it write? One long command can name hundreds of files: this is read once for all of them."""
-    return bool(SCRIPT.search(text)), bool(DOES.search(text) or {m[1] or m[2] or m[3] for m in USES.finditer(text)} - HARMLESS) if SCRIPT.search(text) else False
-@functools.lru_cache(maxsize=200_000)
+    k = hash(text); known = _scripts.get(k)
+    if known is None:
+        if len(_scripts) > 20_000: _scripts.clear()
+        known = _scripts[k] = _read_script(text)
+    return known
+def _read_script(text): return bool(SCRIPT.search(text)), bool(DOES.search(text) or {m[1] or m[2] or m[3] for m in USES.finditer(text)} - HARMLESS) if SCRIPT.search(text) else False
 def only_reads(text, name):
     """Does a command name this file only in places that read it? A script counts as reading only when nothing in it can write."""
     script, writes = _script(text)
@@ -370,6 +377,13 @@ class Lines(dict):   # line -> its number
     def marks(kept): return array.array('I', kept).tolist()
     def of(self, kept): return [self.all[i] for i in array.array('I', kept)]
     def text(self, kept): return '\n'.join(self.of(kept))
+    def close(self):
+        """All texts are known. The tables that find the number of a line and a kept text go, and the lines stand in one piece."""
+        self.clear(); self.kept.clear(); self.all = Shelf(self.all)
+class Shelf:
+    """Many lines in one piece, each read by its number. As a text of its own, a line takes twice as much, and Python gives the places between a hundred thousand small texts to nobody else."""
+    def __init__(self, lines): ls = [l.encode('utf-8', 'surrogatepass') for l in lines]; self.at = array.array('I', itertools.accumulate(map(len, ls), initial=0)); self.all = b''.join(ls)
+    def __getitem__(self, i): return self.all[self.at[i]:self.at[i + 1]].decode('utf-8', 'surrogatepass')
 
 def changes(a, b):
     """The differing ranges of two lists of lines: [(i1, i2, j1, j2)]."""
@@ -438,6 +452,12 @@ def weave(texts, between=lambda old, new: changes(lines(old), lines(new)), lines
             for i in sorted(put): out += cloth[at:i]; out += put[i]; at = i
             cloth = out + cloth[at:]
     return cloth
+NO = (-1, -1)
+def fold(cloth):
+    """What weave() made of numbered lines, as seven numbers for each line. It is kept for as long as the project, and lists take six times as much."""
+    return array.array('i', [n for l, born, died, came, went in cloth for n in (l, born, -1 if died is None else died, *(came or NO), *(went or NO))])
+def unfold(kept, lines):
+    return [(lines[l], born, None if died < 0 else died, None if c < 0 else (c, ci), None if g < 0 else (g, gi)) for l, born, died, c, ci, g, gi in zip(*[iter(kept)] * 7)]
 
 def undone(cloth, mine):
     """The changes of the steps in `mine` that took lines away and have no part in what stands there now."""
@@ -479,26 +499,32 @@ class Named:
     def read(self, end=None):
         """Stops at the time `end`, and the next call goes on. Until then a file of which nobody knows waits, see Copies."""
         now, new = self.store.seq, self.seq
-        if now != new: self.store.flush(); self.seq = now; self.todo.extend(self.store.rows(f"select agent, body from event where {'+' if new else ''}sid=? and seq>? and k='CALL'", self.w['id'], new))   # +: by the numbers, so that a long session is not gone through again for each new record
+        if now != new: self.store.flush(); self.seq = now; self.todo.extend(n for n, in self.store.rows(f"select seq from event where {'+' if new else ''}sid=? and seq>? and k='CALL'", self.w['id'], new))   # +: by the numbers, so that a long session is not gone through again for each new record
         while self.todo and not (end and time.time() > end):
-            a, b = self.todo.popleft(); e = json.loads(b); at = e.get('cwd') or self.w['folder'] or '/'; text = e.get('detail') or ''
+            row = self.store.rows('select agent, body from event where seq=?', self.todo.popleft())   # one at a time: all commands of a long session are 50 MB
+            if not row: continue   # it was written again meanwhile, and comes with its new number
+            (a, b), = row; e = json.loads(b); at = e.get('cwd') or self.w['folder'] or '/'; text = e.get('detail') or ''
             if e.get('status') in (R.REJECTED, R.BLOCKED): continue
             if e.get('file'): f = os.path.normpath(os.path.join(at, e['file'])); self.told.setdefault(os.path.basename(f), set()).add((f, f))
             if e.get('tool') != 'Bash': continue
             if len(text) > CUT: text = (self.raw(self.w, a, e, 'ref') or {}).get('command') or text
             for t, p in paths_in(expand(text), at): self.told.setdefault(t.rsplit('/', 1)[-1], set()).add((t, p))
     def names(self, path): told = self.told.get(path.rsplit('/', 1)[-1]); return bool(told) and bool(means(told, path, os.path.exists))
+def text_of(c):
+    """The text of a command of a Project. A large project has thousands of them, and each is read a few times: they wait compressed."""
+    return zlib.decompress(c['packed']).decode('utf-8', 'surrogatepass')
 class Project:
     """The changes in all files of a project, each with who made it. app: gives the records. ask: asks the computer of a session for the texts of a file."""
     def __init__(self, store, works, texts, raw, since):
-        self.store, self.works, self.texts, self.raw, self.since = store, {w['id']: w for w in works}, texts, raw, since; self.calls, self.exact, self.known, self.by_name = [], {}, {}, {}; self.done = {}; self.meant, self.sure_of, self.is_there, self.first = {}, {}, {}, {}; self.lines, self.pairs = Lines(), {}; self.reading, self.making = threading.Lock(), threading.Lock(); self.begin, self.partly = {}, set()   # known: path -> [its texts as `lines` keeps them, who made each step, the cloth]. partly: files of which some lines have no known author
+        self.store, self.works, self.texts, self.raw, self.since = store, {w['id']: w for w in works}, texts, raw, since; self.calls, self.exact, self.known, self.by_name = [], {}, {}, {}; self.done = {}; self.meant, self.sure_of, self.is_there, self.first = {}, {}, {}, {}; self.lines, self.pairs = Lines(), {}; self.reading, self.making = threading.Lock(), threading.Lock(); self.reading_only = {}; self.begin, self.partly = {}, set()   # known: path -> [its texts as `lines` keeps them, who made each step, the cloth, see fold()]. partly: files of which some lines have no known author
+        self.links, self.bases = {}, {top_of(w['folder'] + '/x') or w['folder'] for w in works if w['folder']}   # links: a path that an agent used -> the file that it leads to, see real()
         self.shown = None; self.adds, self.places, self.trees_, self.branches = [], {}, {}, {}   # the working folders that agents made of a repository, and where a file outside of the project belongs
         self.touched = {}; self.by_hand, self.hand_names = set(), set(); self.seen, self.said, self.opened = set(), set(), set()   # the files that its tools and commands name, and those that an agent really read or wrote: only these may be shown when they lie outside of the project. by_hand: files that are no code by their name, and that an agent wrote itself
         for w in works:
-            for a, n, b in store.rows("select agent, n, body from event where sid=? and k='CALL' and t>=? order by t", w['id'], since):
+            for a, n, _, b in store.through(w['id'], 't', since, "and k='CALL'"):
                 e = json.loads(b); tool = e.get('tool')
                 if e.get('status') in (R.REJECTED, R.BLOCKED): continue   # it never happened
-                if e.get('file'): f = e['file'] if e['file'].startswith('/') else os.path.normpath(os.path.join(w['folder'] or '/', e['file'])); self.seen.add(f); self.opened.add(f)
+                if e.get('file'): f = e['file'] if e['file'].startswith('/') else os.path.normpath(os.path.join(w['folder'] or '/', e['file'])); self.seen |= {f, self.real(f)}; self.opened |= {f, self.real(f)}
                 if tool == 'Bash' and 'worktree' in (e.get('detail') or ''): self.trees(w, e)
                 if tool == 'Bash':
                     self.said.update(p for t, p in paths_in(e.get('detail') or '', e.get('cwd') or w['folder']) if p and '.' in t)
@@ -507,7 +533,7 @@ class Project:
                 elif tool == 'Bash': self.command(w, a, e)
         self.calls.sort(key=lambda c: c['t']); self.hand_names = {f.rsplit('/', 1)[-1] for f in self.by_hand}
         for c in self.calls:
-            for name in {n.rstrip('.') for n in NAMES.findall(c['text'])}:
+            for name in {n.rstrip('.') for n in NAMES.findall(text_of(c))}:
                 if _names_code(name) or name in self.hand_names: self.by_name.setdefault(name, []).append(c)
     def trees(self, w, e):
         text = expand(e['detail'])
@@ -539,7 +565,7 @@ class Project:
         known = re.fullmatch(r'[\w][\w./+-]*', branch or '') and 'refs/heads/' + branch in self.branches[repo]; return (root, repo, 'refs/heads/' + branch) if known else None   # without its branch it is not known which texts were its own
     def by(self, w, a, e): return dict(work=w['id'], agent=a, n=e['n'], t=e['t'], title=e.get('title') or '')
     def edit(self, w, a, e):
-        r = self.raw(w, a, e, 'rref') or {}; u = r.get('toolUseResult'); u = u if isinstance(u, dict) else {}; f = u.get('filePath') or e['file']; f = f if f.startswith('/') else os.path.normpath(os.path.join(w['folder'] or '/', f))
+        r = self.raw(w, a, e, 'rref') or {}; u = r.get('toolUseResult'); u = u if isinstance(u, dict) else {}; f = u.get('filePath') or e['file']; f = self.real(f if f.startswith('/') else os.path.normpath(os.path.join(w['folder'] or '/', f)))
         if not self.hand(f): return
         i = None if u.get('oldString') is not None or u.get('content') is not None else self.raw(w, a, e, 'ref') or {}
         got = dict(old=u.get('oldString'), new=u.get('newString'), all=u.get('replaceAll'), content=u.get('content'), first=u.get('originalFile')) if i is None else dict(old=i.get('old_string'), new=i.get('new_string'), all=i.get('replace_all'), content=i.get('content'), first=None)
@@ -549,10 +575,17 @@ class Project:
         text = e.get('detail') or ''
         if len(text) > 1500 or '<<' in text: text = (self.raw(w, a, e, 'ref') or {}).get('command') or text   # the store holds only the beginning of a long command
         if not WRITES.search(text): return
-        text = expand(text); text += patched(text, e.get('cwd') or w['folder']); c = dict(t=e['t'], end=e.get('end') or e['t'] + 600_000, text=text, by=self.by(w, a, e), at=e.get('cwd') or w['folder']); self.calls.append(c)
+        text = expand(text); text += patched(text, e.get('cwd') or w['folder']); c = dict(t=e['t'], end=e.get('end') or e['t'] + 600_000, packed=zlib.compress(text.encode('utf-8', 'surrogatepass'), 1), by=self.by(w, a, e), at=e.get('cwd') or w['folder']); self.calls.append(c)
         for f, body in written_whole(text, e.get('cwd') or w['folder']):
+            f = self.real(f)
             if self.hand(f): self.exact.setdefault(f, []).append(dict(old=None, new=None, content=body, first=None, t=c['end'] if e.get('end') else e['t'], by=c['by']))
 
+    def real(self, f):
+        """The file that a link leads to, when it lies in the same folder of the project: git and the page know it by that name. Any other path stays as it is, and plain() decides about it."""
+        if f not in self.links:
+            top = max((t for t in self.bases if inside(f, t)), key=len, default=None); base = top and os.path.realpath(top); p = os.path.realpath(f)
+            self.links[f] = top + p[len(base):] if top and inside(p, base) else f
+        return self.links[f]
     def hand(self, f):
         """An agent wrote this file itself. May it be shown? A file of data or a text without an ending is remembered as one that is no code."""
         if not is_code(f) and may_show(f): self.by_hand.add(f)
@@ -561,9 +594,17 @@ class Project:
     def ready(self, w, paths):
         """The files to show, with their histories. Two questions can come at the same moment, and a history that is merged twice grows without end."""
         with self.reading:
-            self.learn(w, paths)
-            if self.shown is None: self.shown = self.merged(paths)
+            if self.shown is None: self.learn(w, paths); self.shown = self.merged(paths); self.let_go()
             return self.shown
+    def let_go(self):
+        """All histories are read now, and what only the reading needs goes: the whole texts of the edits, the tables that find a line, and what was worked out for each name in each command."""
+        self.lines.close(); self.reading_only.clear(); self.texts = None   # this function names the project itself, and Python lets go of such a ring only much later
+        for xs in self.exact.values(): xs[:] = [dict(by=x['by']) for x in xs]
+    def cloth(self, path, make=False):
+        """All lines that a file ever had, see weave(). None when nobody asked for them with `make` before."""
+        known = self.known.get(path)
+        if make and known[2] is None: known[2] = fold(weave(known[0], self.between, self.lines.marks))
+        return unfold(known[2], self.lines.all) if known and known[2] is not None else None
     def between(self, old, new):
         """The differing lines of two kept texts. They are compared once, also when many files have both."""
         if (old, new) not in self.pairs: self.pairs[old, new] = changes(Lines.marks(old), Lines.marks(new))
@@ -636,7 +677,7 @@ class Project:
         def add(text, by, t):
             if texts and texts[-1] == text: return
             if texts and not by:
-                near = [c for c in self.naming(path) if c['end'] >= last[0] - 1000 and c['t'] <= t + 1000][-200:]; parts = split(texts[-1], text, near, ops=self.between(self.lines.keep(texts[-1]), self.lines.keep(text))) if len({(c['by']['work'], c['by']['agent'], c['by']['t']) for c in near}) > 1 else None
+                near = [c for c in self.naming(path) if c['end'] >= last[0] - 1000 and c['t'] <= t + 1000][-200:]; parts = split(texts[-1], text, [dict(text=text_of(c)) for c in near], ops=self.between(self.lines.keep(texts[-1]), self.lines.keep(text))) if len({(c['by']['work'], c['by']['agent'], c['by']['t']) for c in near}) > 1 else None
                 if parts:
                     for x, k in parts:
                         if x != texts[-1]: who.append(([near[k]['by']], True) if k is not None else (self.guess(path, last[0], t)[0], False)); texts.append(x)   # a line that no command holds is never certain
@@ -665,7 +706,7 @@ class Project:
         if base or not texts: return texts, who
         if first := self.made(path, snaps): texts.insert(0, ''); who.insert(0, first)
         elif snaps[0]['how'] in ('COPY', 'NOW') and (calls := [c for c in self.naming(path) if c['t'] <= snaps[0]['t'] + 2000 and id(c) in self.sure_of[path]][-200:]):   # it was there before anybody looked. What the commands hold word for word is theirs, the rest is not known
-            parts = split('', texts[0], calls, fill=False) or []; rest = [k for _, k in parts if k is not None]
+            parts = split('', texts[0], [dict(text=text_of(c)) for c in calls], fill=False) or []; rest = [k for _, k in parts if k is not None]
             if rest and parts[0][1] is None and len(lines(parts[0][0])) > 5: self.partly.add(path)
             if rest and parts[0][1] is None: texts[:1] = [x for x, _ in parts]; who[:0] = [([calls[k]['by']], True) for k in rest]
             elif rest: texts[:1] = ['', *(x for x, _ in parts)]; who[:0] = [([calls[k]['by']], True) for k in rest]
@@ -682,16 +723,21 @@ class Project:
         if path in self.meant: return self.meant[path]
         base = path.rsplit('/', 1)[-1]; sure, maybe = [], []
         for c in self.by_name.get(base, []):
-            if 'told' not in c:   # the paths of a command are read once: by their last name
-                c['told'] = {}
-                for t, p in paths_in(c['text'], c['at'], self.hand_names): c['told'].setdefault(t.rsplit('/', 1)[-1], []).append((t, p))
-            how = means(c['told'].get(base, ()), path, self.there)
+            if 'told' not in c: c['told'] = tuple((sys.intern(t), p and sys.intern(p)) for t, p in paths_in(text_of(c), c['at'], self.hand_names))   # the paths of a command are read once. Many commands name the same ones
+            told = [(t, p) for t, p in c['told'] if t.endswith(base) and t.rsplit('/', 1)[-1] == base]
+            how = means(told, path, self.there)
             if how: (sure if how == SURE else maybe).append(c)
-        sure, maybe = [c for c in sure if not only_reads(c['text'], base)], [c for c in maybe if not only_reads(c['text'], base)]
-        self.meant[path] = sorted(sure + maybe, key=lambda c: c['t']); self.sure_of[path] = {id(c) for c in sure}; return self.meant[path]
+        sure, maybe = [c for c in sure if not self.reads(c, base)], [c for c in maybe if not self.reads(c, base)]
+        self.meant[path] = sorted(sure + maybe, key=lambda c: c['t']); self.sure_of[path] = {id(c) for c in sure} if sure else (); return self.meant[path]
+    def reads(self, c, base, how='WHOLE'):
+        """only_reads() for a command and the last part of a path, worked out once: many folders have a file of the same name. how: WHOLE, or BARE without the places where the command puts what it prints."""
+        key = (id(c), how, base); known = self.reading_only.get(key)
+        if known is None:
+            text = text_of(c); known = self.reading_only[key] = only_reads(text if how == 'WHOLE' else INTO.sub(' ', text), base)
+        return known
     def handled(self, path):
         """Did an agent read or write this file? Its tools say so, or a command that ran and that does more with the file than to name it, as `ls -l file > list` does."""
-        if path not in self.touched: self.touched[path] = path in self.opened or any(id(c) in self.sure_of[path] and not only_reads(INTO.sub(' ', c['text']), path.rsplit('/', 1)[-1]) for c in self.naming(path))
+        if path not in self.touched: self.touched[path] = path in self.opened or any(id(c) in self.sure_of[path] and not self.reads(c, path.rsplit('/', 1)[-1], 'BARE') for c in self.naming(path))
         return self.touched[path]
     def there(self, path):
         if path not in self.is_there: self.is_there[path] = os.path.exists(path)
@@ -793,20 +839,20 @@ def replaced(project, paths, claims_, task):
     """[dict(path, work, n)]: the files in which this task surely wrote n lines, and of which nothing is left because of later changes."""
     out = []
     for path in paths:
-        texts, who, cloth = project.known.get(path) or ([], [], None); mine = {k for k, s in enumerate(who) if s[1] and task in tasks_at(path, s, claims_)}
-        if not mine or len(texts) < 2 or not cloth: continue
+        texts, who, _ = project.known.get(path) or ([], [], None); mine = {k for k, s in enumerate(who) if s[1] and task in tasks_at(path, s, claims_)}
+        if not mine or len(texts) < 2 or not (cloth := project.cloth(path)): continue
         before, after, _, _, later = part_of(cloth, mine)
         if before == after and later: out.append(dict(path=path, work=next(b['work'] for k in mine for b in who[k][0]), n=later))
     return out
 
 def outside(project, tops, claims_, task):
-    """How many files the agents of this task wrote that lie in no folder of the project and in no repository, as a script in /tmp. They are not in its list."""
-    return sum(not any(inside(f, t) for t in tops) and not project.place(f) and any(task in owners(x['by'], claims_) for x in xs) for f, xs in project.exact.items())
+    """How many files the agents of this task wrote that lie in no folder of the project and in no repository, as a script in /tmp, or to which a link in the project leads. They are not in its list."""
+    return sum((not plain(f, tops) if any(inside(f, t) for t in tops) else not project.place(f)) and any(task in owners(x['by'], claims_) for x in xs) for f, xs in project.exact.items())
 
 def grown(project, path, claims_, task, side, first, last):
     """How one piece of a file came to be: [dict(k, by, sure, rows)], one entry for each step of this task that changed a line in it, the first one first. rows: [sign, text, line], where line is the place in the file as it was after that step, or before it for a line that went.
     The piece is given by its lines: in the file as it is now (side 'n'), or for a piece that was taken away in the file before the task (side 'o')."""
-    texts, who, cloth = project.known.get(path) or ([], [], None); mine = {k for k, s in enumerate(who) if task in tasks_at(path, s, claims_)}
+    _, who, _ = project.known.get(path) or ([], [], None); mine = {k for k, s in enumerate(who) if task in tasks_at(path, s, claims_)}; cloth = project.cloth(path) if mine else None
     if not mine or not cloth or first < 0 or last < first: return []
     dead = undone(cloth, mine) if side == 'o' else (); alive = [i for i, x in enumerate(cloth) if (x[2] is None if side == 'n' else x[1] not in mine and (x[2] is None or x[2] in mine and x[4] not in dead))]   # the lines of the file as the page has it, see part_of
     if last >= len(alive): return []
@@ -824,11 +870,11 @@ def of_task(project, paths, place, claims_, task):
     """The code of one task: [dict(path, before, after, new, gone, came, went, by, sure, shared, later, kind)]. `place`: the session through which a file is read."""
     out = []
     for path in project.ready(place, paths):
-        texts, who, cloth = known = project.known[path]
+        texts, who, _ = project.known[path]
         if len(texts) < 2: continue
         own = [tasks_at(path, s, claims_) for s in who]; mine = {k for k, o in enumerate(own) if task in o}
         if not mine: continue
-        before, after, came, went, later = part_of(cloth or known.__setitem__(2, weave(texts, project.between, project.lines.of)) or known[2], mine)
+        before, after, came, went, later = part_of(project.cloth(path, make=True), mine)
         if before == after: continue
         steps = [dict(k=k, by=[b for b in who[k][0] if task in owners(b, claims_)] or who[k][0], sure=who[k][1], also=[i for i in own[k] if i != task]) for k in sorted(mine)]; hide = reads_env(path)
         clean = lambda ls: redact('\n'.join(ls), hide)

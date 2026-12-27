@@ -24,7 +24,7 @@ def stand_in(root, sid, what, trick):
                 'PERMISSION': [LINE, ' Bash command', '╌' * 60, ' │ ' + command, '╌' * 60, ' Do you want to proceed?', ' ❯ 1. Yes', '   2. Yes, and always allow it', '   3. No', ' Esc to cancel'],
                 'IDLE': ['● Hello', LINE, ('! ' if trick == 'shell mode' else '❯ ') + hint, LINE, '  esc to interrupt' if busy else '  ? for shortcuts']}[what]
         sys.stdout.write('\x1b[2J\x1b[H' + '\r\n'.join(body)); sys.stdout.flush()
-    typed = 'half a thou' if trick == 'draft' else ''; busy = False
+    typed = {'draft': 'half a thou', 'lined draft': 'Why this?\n' + '─' * 20 + '\nTotal 3'}.get(trick, ''); busy = False
     record('user', message=dict(content='Do it'), origin=dict(kind='human'))
     call = dict(type='tool_use', id='c1', name='AskUserQuestion', input=dict(questions=[Q])) if what == 'QUESTION' else dict(type='tool_use', id='c1', name='Bash', input=dict(command='touch a && echo b')) if what == 'PERMISSION' else dict(type='text', text='Hello. Shall I go on?')
     if trick != 'not recorded': record('assistant', message=dict(content=[call], stop_reason='end_turn' if what == 'IDLE' else 'tool_use'))
@@ -55,6 +55,7 @@ def stand_in(root, sid, what, trick):
             elif key == '3': own = ''; draw(own)
             elif m: own = m[1].replace('\r', '\n'); draw(own.replace('\n', '\r\n     '))
             elif key == '\r': answer(toolUseResult=dict(answers={Q['question']: own}))
+            if trick == 'asks next' and key in '12': time.sleep(.3); what = 'IDLE'; record('assistant', message=dict(content=[dict(type='text', text='Done.')], stop_reason='end_turn')); draw(); live('idle')   # and then it rests again
         elif key == '1': answer(permissionDecision=dict(source='user_temporary'))
         elif key == '3': answer(toolDenialKind='user-rejected')
 
@@ -101,6 +102,8 @@ def main():
             b = start(what, trick); want(trick, (send(b, kind, **k)['state'], keys(b)), (D.REFUSED, ''))
         b = start('IDLE', 'draft'); held = send(b, D.MESSAGE, text='hi', n=None); want('the text in the way is shown', (held['state'], held['held']['text']), (D.REFUSED, 'half a thou')); want('the press was for another text', (send(b, D.MESSAGE, text='hi', n=None, replace='0' * 24)['state'], keys(b)), (D.REFUSED, ''))
         want('it goes away on a press for exactly this text', send(b, D.MESSAGE, text='hi', n=None, replace=held['held']['mark'])['state'], D.DELIVERED)
+        lined = 'Why this?\n' + '─' * 20 + '\nTotal 3'; b = start('IDLE'); want('a message with a line of its own', (send(b, D.MESSAGE, text=lined, n=None)['state'], send(b, D.MESSAGE, text='and now', n=None)['state']), (D.DELIVERED, D.DELIVERED))
+        b = start('IDLE', 'lined draft'); held = send(b, D.MESSAGE, text='hi', n=None); want('a line in the text that is in the way', (held['state'], D.norm((held.get('held') or {}).get('text') or '')), (D.REFUSED, D.norm(lined))); want('that text can go too', held.get('held') and send(b, D.MESSAGE, text='hi', n=None, replace=held['held']['mark'])['state'], D.DELIVERED)
         b = start('QUESTION'); want('another process', send(b, D.OPTION, pid=b['pid'] + 1, **large)['state'], D.REFUSED); want('another start time', send(b, D.OPTION, procStart='1', **large)['state'], D.REFUSED)
         want('option that is not offered', send(b, D.OPTION, answers=[dict(options=[3])])['state'], D.REFUSED); want('message while a question is open', send(b, D.MESSAGE, text='hi')['state'], D.REFUSED); want('nothing pressed', keys(b), '')
         pane = next(l.split()[0] for l in tm(servers[0], 'list-panes', '-a', '-F', '#{pane_id} #{pane_pid}').stdout.split('\n') if l.endswith(f' {b["pid"]}'))

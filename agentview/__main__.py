@@ -79,9 +79,12 @@ def serve(a):
     port = a.port or PORT; url = f'http://127.0.0.1:{port}/'; there = running(port)
     if there == 'OTHER': say(f'Port {port} is used by another program. Choose another one, for example: agentview serve --port {port + 10}'); return 2
     if there:
-        say(f'Agentview already runs: {url}')
+        say(f"Agentview {'is already starting' if there.get('starting') else 'already runs'}: {url}")
         if not a.no_open: open_page(url)
         return 0
+    try: server = Server(port, None, {'read': {'/status': lambda q: dict(agentview=True, state=state(), starting=True)}, 'do': {}})   # first: opening the store can take minutes, and the page says so meanwhile
+    except OSError as e: say(f'Port {port} cannot be used: {e.strerror}.'); return 2
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     try: store = open_store(state('agentview.db'))
     except (sqlite3.Error, OSError) as e: say(trouble(e, state('agentview.db')).split('. ')[0] + '. Agentview does not start.'); return 1
     if (aside := store.get('put aside')) and not aside['told']: say(LOST.format('', aside['file']) + '.')
@@ -90,15 +93,13 @@ def serve(a):
     thinker = Thinker(store, Model(), rules=lambda p: rules_of(p['folder'], home.root) if p.get('local', True) else p.get('rules', ''),
                        looked=lambda: app.looked())
     app = App(home, store, url, thinker, opener=not a.no_open)
-    try: server = Server(port, app, actions(app))
-    except OSError as e: say(f'Port {port} cannot be used: {e.strerror}.'); return 2
     with open(state('port'), 'w') as f: f.write(str(port))
     links = L.Links(state('machines.json'), store, app.remotes, app.wake.set)
     def follow():
         while not app.stopping: links.look(); time.sleep(5)
     def stop(): store.ending = app.stopping = True; app.wake.set()
     stop_on_signal(stop)
-    for f in (follow, server.serve_forever): threading.Thread(target=f, daemon=True).start()
+    server.begin(app, actions(app)); threading.Thread(target=follow, daemon=True).start()
     say(f'Agentview runs: {url}', f'It reads {home.root} and changes nothing there. Stop it with Ctrl+C.', NOTES[app.model_state()])
     app.run(); store.flush()
     shutil.rmtree(thinker.model.dir, ignore_errors=True)
@@ -138,11 +139,12 @@ def recaps(a):
 def status(a):
     from .store import damaged
     port = a.port or saved_port(); d = running(port); problems = []; say(f'Version:      {VERSION}')
-    if isinstance(d, dict):
-        d['model'].setdefault('state', ON if d['model'].get('on', True) else OFF)   # the one that runs can still be 4.2
+    if isinstance(d, dict) and d.get('starting'): say(f'Agentview is still starting: http://127.0.0.1:{port}/', 'After an update this can take some minutes.')
+    elif isinstance(d, dict):
+        d['model'].setdefault('state', ON if d['model'].get('on', True) else OFF)   # the one that runs can still be an earlier version
         say(f'Agentview runs: http://127.0.0.1:{port}/', f"Reads:        {d['folder']} ({d['sessions']} recent session{'' if d['sessions'] == 1 else 's'}, {d['active']} active, other machines included)")
         for m in d['machines']:
-            say(f"Machine:      {m['name']}: " + {L.HERE: 'answers', L.OFF: f"does not answer, last seen {when(m['last_seen'])}", L.NEVER_REACHED: 'was never reached'}[m['reach']])
+            say(f"Machine:      {m['name']}: " + {L.HERE: 'answers', L.OFF: f"does not answer, last seen {when(m['last_seen'])}", L.NEVER_REACHED: 'was never reached', **L.WAITS}[m['reach']])
             if m['problem']: problems.append(f"{m['name']}: {m['problem']}")
         m = d['model']; say(f"Small model:  { {ON: '', OFF: 'switched off, ', NOT_ASKED: 'not asked yet: nothing is sent to it before you say yes on the first page. '}[m['state']]}{m['calls']:,} calls, {m['tokens']:,} tokens so far", f"Opens itself: {'yes' if d['opener'] else 'no, it is switched off on the page'}")
         times.use(d.get('zone'))
@@ -159,7 +161,7 @@ def status(a):
             except sqlite3.Error as e: problems.append(f"The database {state('agentview.db')} is damaged. The next start of Agentview puts it aside and reads the records anew." if damaged(e) else f'The database cannot be read: {e}')
     from .tidy import left_behind
     problems += left_behind(os.path.dirname(state('x')))
-    if not shutil.which('claude') and not (isinstance(d, dict) and d['model']['state'] != ON): problems.append('The command `claude` was not found here, so there are no plain-English notes.')
+    if not shutil.which('claude') and not (isinstance(d, dict) and d.get('model', {}).get('state', ON) != ON): problems.append('The command `claude` was not found here, so there are no plain-English notes.')
     say('Problems:     ' + ('none' if not problems else ''), *(f'  - {p}' for p in problems)); return 0
 
 SETTINGS = {'time-zone': 'the zone of all times, such as America/Chicago. "system" means the one of this computer',
@@ -205,20 +207,20 @@ def collect(a):
         address = L.private_address(a.listen); token = L.read_token(state('collect-token'), create=True)
         if a.link: say(link_line(a)); return 0
     except (OSError, ValueError) as e: say(str(e)); return 2
-    try: store = open_store(state('collect.db'))   # its own file: the page can run on this machine too
-    except (sqlite3.Error, OSError) as e: say(trouble(e, state('collect.db')).split('. ')[0] + '. The collector does not start.'); return 1
-    collector = L.Collector(Home(store=store)); server = None; stop_on_signal(collector.stop)
-    while not server and not collector.stopping:
-        try: server = L.CollectServer(address, port, token, collector)
+    server = None; waiting = False   # until its store is open, a signal ends the program at once
+    while not server:
+        try: server = L.CollectServer(address, port, token)   # first: opening the store can take minutes, and it says so meanwhile
         except OSError as e:
             if e.errno == errno.EADDRNOTAVAIL:   # after a start of the machine, a private network needs some seconds
-                if collector.problem != 'WAITING': say(f'This machine does not have the address {address} yet. Waiting for it.'); collector.problem = 'WAITING'
-                with collector.news: collector.news.wait_for(lambda: collector.stopping, 5)
-                continue
+                if not waiting: say(f'This machine does not have the address {address} yet. Waiting for it.'); waiting = True
+                time.sleep(5); continue
             try: L.ask(address, port, token); say('The collector already runs.'); return 0
+            except L.Starting: say('The collector already runs.'); return 0
             except (L.NotUsable, OSError, http.client.HTTPException, ValueError): say(f'Port {port} at {address} cannot be used: {e.strerror}.'); return 2
-    if not server: return 0
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    try: store = open_store(state('collect.db'))   # its own file: the page can run on this machine too
+    except (sqlite3.Error, OSError) as e: say(trouble(e, state('collect.db')).split('. ')[0] + '. The collector does not start.'); return 1
+    collector = L.Collector(Home(store=store)); stop_on_signal(collector.stop); server.collector = collector
     say(f'The collector answers at {address} port {port}, only with the token. It reads only while somebody asks.')
     collector.run(); collector.store.flush(); return 0
 
@@ -242,6 +244,13 @@ def add_machine(a):
     except ValueError: say('There was no usable line that starts with "agentview-link". Nothing was changed on this machine.'); return 1
     machines[a.name] = dict(address=address, port=port, token=token); L.save_machines(path, machines); say('', f'{a.name} is in the list. A running Agentview starts to follow it within 5 seconds.')
     if not address.startswith('100.') and ':' not in address and not address.startswith('127.'): say(f'{address} does not look like a Tailscale address. On an ordinary network the text travels without encryption.')
+    till = time.time() + installer.PATIENCE
+    while True:
+        try: L.ask(address, port, token, after=2 ** 60); break
+        except L.Starting:
+            if time.time() > till: say('It runs there and is still starting. The page shows its sessions as soon as it is ready.'); return 0
+            time.sleep(1)
+        except (L.NotUsable, OSError, http.client.HTTPException, ValueError): break
     try: L.ask(address, port, token, after=2 ** 60); say('Checked: it answers.')
     except (L.NotUsable, OSError, http.client.HTTPException, ValueError) as e: say(f'It does not answer yet: {e or type(e).__name__}', 'Check that both machines are in the same private network, then run: agentview status'); return 1
     return 0

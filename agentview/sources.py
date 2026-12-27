@@ -138,15 +138,22 @@ def name_apart(helpers):
             own = next((l for l in ls if often[l] == 1), None)
             if own: h['title'] = own if len(own) <= 70 else own[:70].rsplit(' ', 1)[0] + ' ...'
 
+PART, LEAST = 3, 1000   # seconds: about so long one session is read before the others get their turn. LEAST: lines of it that are read in any case, so that it comes to its end also on a very slow computer
+
 class Work:
     """One session with everything it started."""
     def __init__(self, path, store, until=None):
         self.path, self.id, self.store, self.until = path, os.path.basename(path)[:-6], store, until
         self.saved = store.folds(self.id)
-        self.ending = lambda: store.ending; self.main = Tail(path, self.fold(''), until, self.ending); self.failed = {}; self.unsaved = {}   # failed: what of it cannot be read or shown, path or 'PICTURE' -> the error. unsaved: the folds that are not in the store yet
+        self.stop_at, self.cut, self.lines = None, False, 0; self.main = Tail(path, self.fold(''), until, self.ending); self.failed = {}; self.unsaved = {}   # failed: what of it cannot be read or shown, path or 'PICTURE' -> the error. unsaved: the folds that are not in the store yet
         self.agents, self.journals, self.version = {}, {}, 0
         self.seen_dirs = {}; self.next_read = 0; self.asked = (None, None); self.started_by = store.get('started_by:' + self.id); self.touched = touched(path); self.cached = (None, None)
 
+    def ending(self):
+        """Asked before each line. A session of hundreds of megabytes is read in parts, so that the others are shown meanwhile. cut: such a part has ended, and the next one goes on at this line."""
+        self.lines += 1
+        if self.stop_at and self.lines > LEAST and time.time() > self.stop_at: self.cut = True
+        return self.cut or self.store.ending
     def fold(self, agent):
         def new(again):
             if again: self.store.forget(self.id, agent); self.saved.pop(agent, None)
@@ -215,7 +222,7 @@ class Work:
             if told: st = state.FINISHED
             out[aid] = dict(id=aid, title=cut(name(aid, m), 200), parent=m.get('parentAgentId') or '', run=a['run'], phase=m.get('workflowPhase'), start=s['first'], since=s['woken'] or s['first'], orders=s['orders'], last=s['last'], state=st,
                             end=(said['t'] if told else s['turn_ended']) if st == state.FINISHED else s['last'] if st in (state.STOPPED, state.FAILED, state.LOST) else None,
-                            calls=s['calls'], failed=s['failed'], now=next((c['title'] for c in reversed(list(s['open'].values()))), None), said=(s['last_say'] or {}).get('text'), asked=(s['prompt'] or given.get(m.get('toolUseId')) or '')[:1500], order=s['prompt'], tip=s['n'], background=len(s['background']))
+                            calls=s['calls'], failed=s['failed'], now=next((c['title'] for c in reversed(list(s['open'].values()))), None), said=st == state.FINISHED and s.get('gave') or (s['last_say'] or {}).get('text'), asked=(s['prompt'] or given.get(m.get('toolUseId')) or '')[:1500], order=s['prompt'], tip=s['n'], background=len(s['background']))
         for h in out.values():   # who started whom is a tree. A ring in the files is cut here, because others go up in it
             seen, up = {h['id']}, h['parent']
             while up in out and up not in seen: seen.add(up); up = out[up]['parent']
@@ -270,7 +277,8 @@ class Work:
         started = (live or {}).get('startedAt') or 0
         commands = [dict(id=k, **b) for k, b in s['background'].items() if alive and k not in self.agents and b['t'] >= started - 60_000]
         if commands and check_processes and shells_of(live['pid']) == 0: commands = []   # their end was never written down
-        last = max([s['last'] or 0] + [h['last'] or 0 for h in helpers.values()])
+        last = max([s['last'] or 0] + [h['last'] or 0 for h in helpers.values()]); strange = s.get('strange', 0)
+        if strange and alive and check_processes: last = max(last, min(now, int(touched(self.path) * 1000)))   # nobody can read what it writes now, and still it writes
         d = state.decide(now, live, alive, s, len(running) or sum(f['state'] == state.RUNNING for f in flows), len(commands), last, settle=check_processes)
         lost = sum(h['state'] == state.LOST for h in helpers.values())
         if d['state'] == state.ENDED and lost: d['why'] = f'The process is gone. {lost} subagent{"s" if lost > 1 else ""} ended in the middle of {"their" if lost > 1 else "its"} work.'
@@ -280,7 +288,7 @@ class Work:
                     decision=d, start=s['first'], last=last, own_last=s['last'], turn=s['turn'], turn_ended=s['turn_ended'], last_ask=s['last_ask'], last_say=s['last_say'], asks=s['asks'], auto=s['auto'], error=s.get('error') if s['ended_by'] == 'ERROR' else None, lost=lost,
                     open=[{k: c.get(k) for k in ('n', 't', 'tool', 'title', 'detail', 'questions', 'plan')} for c in s['open'].values()], commands=commands,
                     helpers=list(helpers.values()), workflows=flows, tasks=self.tasks(), files=s['files'], test=s['test'], tip=s['n'], calls=s['calls'], failed=s['failed'], by_program=(s['entrypoint'] or '').startswith('sdk'), mode=s['mode'], model=s['model'],
-                    unknown=s['unknown'], bad=s['bad'], rev=self.version)
+                    unknown=s['unknown'], strange=strange, bad=s['bad'], rev=self.version)
 
     def tasks(self):
         s = self.main.fold.s
@@ -315,10 +323,20 @@ class Home:
         self.root = root or os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
         self.store = store or Store(); self.moment = moment; self.until = until; self.timer = self.asks = None; self.timers = {}; self.works = {}; self.wanted = set(); self.heads = {}; self.old = (0, []); self.unread, self.unread_open = 1, 0; self.failed = {}; self.left = {}; self.version = None   # left: the sessions of folders that are left out -> the folder. version: of what is left out, when the store was last compared with it
         # until the first look, nobody knows. failed: files that belong to no session that is read here, path -> the error
+        self.shut, self.last_live = {}, {}   # shut: folders of records that cannot be opened, path -> the error
     def now(self): return ms(self.moment['now']) if self.moment else int(time.time() * 1000)
+    def inside(self, folder, end=''):
+        """What lies in a folder of records. One that is not there is empty. One that cannot be opened is not: `shut` holds it, and the page says so."""
+        try: return [f'{folder}/{x}' for x in os.listdir(folder) if x.endswith(end) and x[0] != '.']
+        except (FileNotFoundError, NotADirectoryError): return []
+        except OSError as e:
+            if of_all(e): raise
+            self.shut[folder] = e; return []
+    def records(self): return [f for d in self.inside(self.root + '/projects') for f in self.inside(d, '.jsonl')]
     def live(self):
-        out = {}
-        for f in glob.glob(self.root + '/sessions/*.json'):
+        out = {}; files = self.inside(here := self.root + '/sessions', '.json')
+        if here in self.shut: return {sid: dict(d, alive=d['pid'] in self.moment['alive'] if self.moment else is_alive(d)) for sid, d in self.last_live.items()}   # what was known, and which programs still run
+        for f in files:
             try:
                 if not (d := live_in(f)): continue
             except FileNotFoundError: continue   # its program ended just now
@@ -333,10 +351,12 @@ class Home:
     def scan(self):
         """Read what is new, running and newest sessions first. Stops after about a second when there is much to read, so that the page has something early.
         `unread` says how many sessions are left, `unread_open` how many of them are open now. Returns the ids of changed works."""
-        self.store.flush(); began, self.unread, self.unread_open, self.failed = time.time(), 0, 0, {}   # flush: what cannot be kept is not read either
+        self.store.flush(); began, self.unread, self.unread_open, self.failed, self.shut = time.time(), 0, 0, {}, {}   # flush: what cannot be kept is not read either
         now, live, changed = self.now(), self.live(), []
-        if self.version != (v := version()): self.compare(); self.version = v
-        for p in glob.glob(self.root + '/projects/*/*.jsonl'):
+        if self.version != (v := version()):
+            with self.store.together(): self.compare()
+            self.version = v
+        for p in self.records():
             sid = os.path.basename(p)[:-6]
             if sid in self.works or left_out(self.left.get(sid)): continue
             l = live.get(sid)
@@ -345,14 +365,15 @@ class Home:
             except Exception as e:
                 if of_all(e): raise
                 self.failed[p] = e
-        for w in sorted(self.works.values(), key=lambda w: (0 if w.id in live else 1 if w.id in self.wanted else 2, w.size() if w.id in live else -w.touched)):   # small ones first, so that something is there early. What the owner asked for comes before what is only new
+        for w in sorted(self.works.values(), key=lambda w: (w.cut, 0 if w.id in live else 1 if w.id in self.wanted else 2, w.size() if w.id in live else -w.touched)):   # small ones first, so that something is there early, and one that is read in parts after all others. What the owner asked for comes before what is only new
             if self.store.ending: self.unread += 1; break   # nobody may take this for a finished reading
             alive = (live.get(w.id) or {}).get('alive')
             if left_out(w.folder()): self.leave(w); continue
             if not w.next_read and time.time() - began > .8: self.unread += 1; self.unread_open += bool(alive); continue
             if not alive and now < w.next_read: continue   # a closed session is looked at once in 20 seconds
-            w.next_read = now + 20_000
+            w.stop_at, w.cut, w.lines = None if w.next_read else time.time() + PART, False, 0; w.next_read = now + 20_000
             if w.read(): changed.append(w.id)
+            if w.cut: w.next_read = 0; self.unread += 1; self.unread_open += bool(alive)   # it is not shown before all of it is read
             if w.main.left: self.leave(w)
         self.last_live = live; self.find_parents(live); self.wipe = self.wipe and not self.store.empty_log(); return changed
     def leave(self, w):
@@ -385,7 +406,7 @@ class Home:
         if self.moment: return []
         if time.time() - self.old[0] < 60: return [x for x in self.old[1] if not self.has(x['id'])]
         out, now = [], self.now()
-        for p in glob.glob(self.root + '/projects/*/*.jsonl'):
+        for p in self.records():
             sid = os.path.basename(p)[:-6]
             try: st = os.stat(p)
             except OSError: continue
@@ -428,6 +449,9 @@ class Home:
     def trouble(self):
         """One sentence, without its last point, for each session and file that could not be read. All others are read as always."""
         out = []; left = lambda path, e: f'The session {os.path.basename(path)[:8]} is left out: {reason(e, path)} ({path.replace(os.path.expanduser("~") + "/", "~/")})'
+        for path, e in list(self.shut.items()):
+            why = f"{'your user may not open it' if isinstance(e, PermissionError) else reason(e)} ({path.replace(os.path.expanduser('~') + '/', '~/')})"
+            out.append(f'Open sessions can look closed here, because the folder that lists them cannot be read: {why}' if path == self.root + '/sessions' else f'Sessions are missing here, because their folder cannot be read: {why}')
         for path, e in list(self.failed.items()):
             d, name = path.split('/')[-2:]
             out.append(f'The file {d}/{name} cannot be used, so its session can look closed: {reason(e, path)}' if d == 'sessions' else left(path, e))

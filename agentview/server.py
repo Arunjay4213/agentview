@@ -7,12 +7,13 @@ import re
 import secrets
 import socket
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from html import escape
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from .store import NotThere
+from .store import NotThere, reason_of
 
 PAGE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'page')
 FILES = {'/' + os.path.relpath(os.path.join(d, f), PAGE).replace(os.sep, '/') for d, _, fs in os.walk(PAGE) for f in fs}   # only these names can be asked for
@@ -38,12 +39,17 @@ def owner_of(client, server):
         except (OSError, ValueError, IndexError, StopIteration): pass
     return None
 
+STILL_STARTING = {'error': 'STARTING', 'why': 'Agentview is still starting. Try again in a moment.'}
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     def __init__(self, port, app, actions):
         super().__init__(('127.0.0.1', port), Handler)
-        self.app, self.actions = app, actions; self.token = secrets.token_urlsafe(24)
+        self.app, self.actions = app, actions; self.ready = threading.Event(); app and self.ready.set(); self.token = secrets.token_urlsafe(24)
         self.port = self.server_address[1]; self.hosts = {f'127.0.0.1:{self.port}', f'localhost:{self.port}'}
+    def begin(self, app, actions):
+        """Until this is called with the app, it has only the page itself and says that Agentview is starting."""
+        self.app, self.actions = app, actions; self.ready.set()
     def verify_request(self, request, client):
         """Another user of this computer gets no thread and no open file, however many connections they make."""
         if self.lets_in(client): return True
@@ -77,6 +83,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlsplit(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if not self.server.ready.is_set() and not (u.path in ('/', '/live', '/status') or u.path.startswith('/work/') or u.path in FILES): return self.allowed() and self.json(STILL_STARTING, 503)
         if (m := re.fullmatch(r'/made/([0-9a-f]{24})/(.*)', u.path)): return self.made(m[1], unquote(m[2]))
         if not self.allowed(): return
         if u.path == '/file': return self.picture(q)
@@ -141,9 +148,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def live(self):
         """Sends the whole picture at once, then again each time it changes. A line every 10 seconds shows that the link is alive."""
-        app = self.server.app; self.close_connection = True
+        self.close_connection = True
         self.send_response(200); self.send_header('Content-Type', 'text/event-stream'); self.send_header('Cache-Control', 'no-store'); self.end_headers()
-        app.pages += 1; app.wake.set(); seen = -1
+        try:
+            while not self.server.ready.is_set(): self.wfile.write(b'event: picture\ndata: {"starting": true}\n\n'); self.wfile.flush(); self.server.ready.wait(5)
+        except OSError: return
+        app = self.server.app; app.pages += 1; app.wake.set(); seen = -1
         try:
             while not app.stopping:
                 with app.news:
@@ -156,6 +166,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self.allowed(action=True): return
+        if not self.server.ready.is_set(): self.close_connection = True; return self.json(STILL_STARTING, 503)
         do = self.server.actions['do'].get(urlsplit(self.path).path); size = self.headers.get('Content-Length') or '0'
         if not do or not re.fullmatch('[0-9]{1,6}', size) or int(size) > 100_000: self.close_connection = True; return self.json({'error': 'NOT_FOUND'}, 404)
         sent = self.rfile.read(int(size))
@@ -163,4 +174,4 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, ValueError) as e: self.json({'error': 'BAD_REQUEST', 'why': str(e)[:200]}, 400)
         except Exception as e:
             if isinstance(e, ConnectionError): raise
-            import traceback; traceback.print_exc(); self.json({'error': 'FAILED', 'why': f'an error in Agentview ({type(e).__name__})'}, 500)
+            import traceback; traceback.print_exc(); self.json({'error': 'FAILED', 'why': reason_of(e)}, 500)

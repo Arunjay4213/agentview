@@ -69,22 +69,22 @@ async function section(k, name, { title, more = '', wait, then }, wide, phone) {
   }));
 }
 export const needs = k => section(k, 'needs-you', { title: 'Build level 7, a garden at night', wait: 'May it put level 7 on the test page?' }, { end: '.walk' }, { from: '.need', end: '.need' });
-export const steps = k => section(k, 'steps', { title: 'Offer the shop in four more languages' }, { end: '.hap' }, { end: '.walk ~ section, .walk ~ * section' });
+export const steps = k => section(k, 'steps', { title: 'Offer the shop in four more languages' }, { end: '.walk ~ section, .walk ~ * section' }, { end: '.walk ~ section, .walk ~ * section' });
 export const code = k => section(k, 'code', { title: 'Sell gift vouchers in the shop', more: '/code' }, { end: 'article.card >> nth=1' }, { view: 2100, from: 'section:has(.maphead)', end: 'article.card >> nth=1' });
-export const write = k => section(k, 'write', { title: 'Build level 7, a garden at night', then: async p => { await p.getByText('Read the conversation').click(); await k.rest(1500); await p.locator('#side [data-draft]').first().fill('Good. Show me the garden first.'); } }, { view: 640 }, { view: 680 });
+export const write = k => section(k, 'write', { title: 'Build level 7, a garden at night', then: async p => { await p.getByText('Read the conversation').click(); await k.rest(1500); await p.locator('#side [data-draft]').first().fill('Good. Show me the garden first.'); } }, { view: 730 }, { view: 720 });
 
 /** One drawing: what reads what, and the single arrow that leaves the computer. */
 export async function how(k) {
   const b = await k.board(); let small = 15;   // two sizes of text and no others: the names, and this one
-  const box = (x, y, w, h, title, text, strong) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${strong ? 'var(--on)' : 'none'}" stroke="var(--${strong ? 'on' : 'frame'})"/><text x="${x + 20}" y="${y + 36}" font-size="20" font-weight="600" fill="var(--${strong ? 'back' : 'on'})">${title}</text>${text.map((t, i) => `<text x="${x + 20}" y="${y + 64 + i * 22}" font-size="${small}" fill="var(--${strong ? 'backmuted' : 'onmuted'})">${t}</text>`).join('')}`;
-  const arrow = (d, hot) => `<path d="${d}" fill="none" stroke="var(--${hot ? 'hot' : 'on'})" stroke-width="1.6" marker-end="url(#${hot ? 'h' : 'n'})"/>`;
+  const box = (x, y, w, h, title, text, strong) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="${strong ? 'var(--on)' : 'none'}" stroke="var(--${strong ? 'on' : 'frame'})"/><text x="${x + 20}" y="${y + 36}" font-size="20" font-weight="700" fill="var(--${strong ? 'back' : 'on'})">${title}</text>${text.map((t, i) => `<text x="${x + 20}" y="${y + 64 + i * 22}" font-size="${small}" fill="var(--${strong ? 'backmuted' : 'onmuted'})">${t}</text>`).join('')}`;
+  const arrow = (d, hot) => `${hot ? `<path d="${d}" fill="none" stroke="var(--hot)" stroke-width="7"/>` : ''}<path d="${d}" fill="none" stroke="var(--on)" stroke-width="1.6" marker-end="url(#n)"/>`;
   const word = (x, y, t, anchor = 'middle', hot) => `<text x="${x}" y="${y}" text-anchor="${anchor}" font-size="${small}" fill="var(--${hot ? 'hot' : 'onmuted'})">${t}</text>`;
   const head = (id, c) => `<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1L9 5L1 9" fill="none" stroke="var(--${c})" stroke-width="1.6"/></marker>`;
-  const style = dark => `--back:${dark ? '#0d1117' : '#fdfcfc'};--frame:${dark ? '#6e7681' : '#a9a6a0'};--backmuted:${dark ? '#57606a' : '#b9b7b2'};font-family:Geist`;
+  const style = dark => `--back:${dark ? '#0d1117' : '#ffffff'};--frame:${dark ? '#6e7681' : '#a9aeb4'};--backmuted:${dark ? '#57606a' : '#b4b9be'};font-family:Archivo`;
   for (const dark of [false, true]) {
     const f = path.join(k.tmp, 'how-phone.png');
-    await b.draw({ dark, width: 400, height: 704, html: `<svg width="400" height="704" style="${style(dark)}"><defs>${head('n', 'on')}${head('h', 'hot')}</defs>
-      <rect x="1" y="1" width="398" height="478" rx="12" fill="none" stroke="var(--frame)" stroke-dasharray="3 5"/>${word(20, 28, 'YOUR COMPUTER', 'start')}
+    await b.draw({ dark, width: 400, height: 704, html: `<svg width="400" height="704" style="${style(dark)}"><defs>${head('n', 'on')}</defs>
+      <rect x="1" y="1" width="398" height="478" rx="2" fill="none" stroke="var(--frame)" stroke-dasharray="3 5"/>${word(20, 28, 'YOUR COMPUTER', 'start')}
       ${box(64, 48, 272, 92, 'Claude Code', ['your sessions and their records'])}${arrow('M200 140V200')}${word(212, 175, 'reads', 'start')}${box(64, 202, 272, 92, 'Agentview', ['reads them, draws the page'], true)}${arrow('M200 294V352')}${word(212, 328, 'shows', 'start')}${box(64, 354, 272, 92, 'Your browser', ['the page, only on 127.0.0.1'])}
       ${arrow('M336 400H372V94H338')}<text transform="translate(389 247) rotate(-90)" text-anchor="middle" font-size="${small}" fill="var(--onmuted)">your answer</text>
       ${arrow('M64 232H22V640H62', true)}${arrow('M64 600H40V262H62')}${word(64, 504, 'pieces of your sessions go out,', 'start')}${word(64, 524, 'known secrets removed', 'start')}${word(64, 550, 'short sentences come back', 'start')}${word(64, 692, 'only after you say yes', 'start')}
@@ -94,8 +94,8 @@ export async function how(k) {
   small = 17;
   for (const dark of [false, true]) {
     const f = path.join(k.tmp, 'how.png');
-    await b.draw({ dark, width: 1040, height: 412, html: `<svg width="1040" height="412" style="--back:${dark ? '#0d1117' : '#fdfcfc'};--frame:${dark ? '#6e7681' : '#a9a6a0'};--backmuted:${dark ? '#57606a' : '#b9b7b2'};font-family:Geist"><defs>${head('n', 'on')}${head('h', 'hot')}</defs>
-      <rect x="1" y="1" width="1038" height="246" rx="12" fill="none" stroke="var(--frame)" stroke-dasharray="3 5"/>${word(24, 30, 'YOUR COMPUTER', 'start')}
+    await b.draw({ dark, width: 1040, height: 412, html: `<svg width="1040" height="412" style="--back:${dark ? '#0d1117' : '#ffffff'};--frame:${dark ? '#6e7681' : '#a9aeb4'};--backmuted:${dark ? '#57606a' : '#b4b9be'};font-family:Archivo"><defs>${head('n', 'on')}</defs>
+      <rect x="1" y="1" width="1038" height="246" rx="2" fill="none" stroke="var(--frame)" stroke-dasharray="3 5"/>${word(24, 30, 'YOUR COMPUTER', 'start')}
       ${box(24, 92, 250, 116, 'Claude Code', ['your sessions, and the', 'records that it writes'])}${box(395, 92, 250, 116, 'Agentview', ['reads the records and', 'draws the page'], true)}${box(766, 92, 250, 116, 'Your browser', ['the page, only on', '127.0.0.1'])}
       ${arrow('M274 134H393')}${word(334, 124, 'reads')}${arrow('M645 134H764')}${word(705, 124, 'shows')}
       ${arrow('M891 92V62H149V90')}${word(520, 50, 'your answer goes back into the session')}
@@ -110,10 +110,10 @@ export async function social(k) {
   const s = { width: 900, height: 560 }, shot = path.join(k.tmp, 'social-page.png'), f = path.join(k.out, 'social-preview.png');
   await k.demo(s, async p => { await quiet(k, p, s); await p.screenshot({ path: shot }); });
   const b = await k.board();
-  await b.draw({ solid: true, width: 1280, height: 640, html: `<div style="position:absolute;inset:0;background:#fdfcfc;overflow:hidden"><div style="position:absolute;left:72px;top:48px;width:64px">${ring('#09090b')}</div><div style="position:absolute;left:156px;top:42px;font:600 70px/1.1 Geist;letter-spacing:-.045em">Agentview</div><div style="position:absolute;left:74px;top:146px;font:400 31px/1.3 Geist;letter-spacing:-.01em;color:var(--onmuted)">See what all your Claude Code sessions are doing, and which one needs you.</div><div class="window" style="left:72px;top:226px;width:1136px;height:800px"><img src="${k.uri(shot)}"></div></div>` }, f + '.big.png');
+  await b.draw({ solid: true, width: 1280, height: 640, html: `<div style="position:absolute;inset:0;background:#ffffff;overflow:hidden"><div style="position:absolute;left:72px;top:48px;width:64px">${ring('#121416')}</div><div style="position:absolute;left:156px;top:42px;font:700 70px/1.1 Archivo;font-stretch:90%;letter-spacing:-.01em">Agentview</div><div style="position:absolute;left:74px;top:146px;font:400 31px/1.3 Archivo;color:var(--onmuted)">See what all your Claude Code sessions are doing, and which one needs you.</div><div class="window" style="left:72px;top:226px;width:1136px;height:800px"><img src="${k.uri(shot)}"></div></div>` }, f + '.big.png');
   execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', f + '.big.png', '-vf', 'scale=1280:640:flags=lanczos', '-map_metadata', '-1', f]); rmSync(f + '.big.png');
 }
 
-/** The mark: the sign that the page shows beside work that runs, with an orange dot. */
-const ring = line => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="none" stroke="${line}" stroke-width="3.2"/><circle cx="16" cy="16" r="6.4" fill="#ff6600"/></svg>\n`;
-export function mark(k) { for (const [name, line] of [['mark', '#09090b'], ['mark-dark', '#f0f6fc']]) writeFileSync(path.join(k.out, name + '.svg'), ring(line)); }
+/** The mark: the sign that the page shows beside work that runs, with a yellow dot. */
+const ring = line => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="none" stroke="${line}" stroke-width="3.2"/><circle cx="16" cy="16" r="6.4" fill="#ffcc00"/></svg>\n`;
+export function mark(k) { for (const [name, line] of [['mark', '#121416'], ['mark-dark', '#f0f6fc']]) writeFileSync(path.join(k.out, name + '.svg'), ring(line)); }

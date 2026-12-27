@@ -1,6 +1,6 @@
 // Where the owner is, what is known about it, and what follows from the records. No drawing here.
 import { S, read, now, at, Kept } from '/common.js';
-import { ask } from '/draw.js';
+import { ask, WAITS } from '/draw.js';
 import { answeredHere, onItsWay, saidHere } from '/send.js';
 
 // ---------- the address: #project/task/step~what-is-open-beside-it ----------
@@ -17,7 +17,7 @@ export const page = {
   done: new Set(), let: new Set(),       // rows that the owner just closed. They keep their place until the pointer leaves
   tall: new Map(),       // the height of a card before it was settled, so that nothing below it moves
   whole: new Set(),      // cards that stand whole on this page. They stay there when the notes find the task that they belong to
-  touched: new Map(),    // need id -> {x, pid, task}: cards that the owner touched stay until the owner closes them
+  touched: new Kept('touched'),   // need id -> {x, pid, task, closed: by the owner, and it leaves when the pointer does}: cards that the owner touched stay until the owner closes them. After a reload only those with words that were not sent, see send.js
   tiles: new Set(),      // projects that had a tile since the owner came to the first page. A tile does not vanish by itself
   lost: new Map(),       // need id -> when this page saw that it is not open any more
   order: [],             // the projects on the first page. They keep their places while the window is open, see comeHome() in pages.js
@@ -49,19 +49,28 @@ const settledAs = x => {   // what the records say. A press on this page is know
   if (onItsWay(x.id)) return { t: page.lost.get(x.id), how: 'Your answer is on its way.' };
   return k && (k.here || !answeredHere(x.id)) ? k : { t: page.lost.get(x.id), how: answeredHere(x.id) ? saidHere(x.id) : 'It is not open any more.' };
 };
+/** What the newest picture knows of a need: OPEN, AWAY (its computer does not answer, so nobody knows whether it is still open) or GONE. */
+export function standsAs(x) {
+  const d = page.live, w = d?.works.find(w => w.id === x.work), name = (w || workOf(x.work))?.machine; if (!d || w?.reach === 'HERE' && listed(x, d)) return 'OPEN';
+  if (answeredHere(x.id) || (d.settled || []).some(y => y.id === x.id)) return 'GONE';
+  return w && w.reach !== 'HERE' || (d.waited || []).some(y => y.id === x.id) || d.machines?.some(m => m.name === name && m.reach !== 'HERE') ? 'AWAY' : listed(x, d) ? 'OPEN' : 'GONE';
+}
+/** Why the computer of this session cannot be asked now, by the newest picture. One that answers can still be starting with some of its sessions. */
+const silence = w => { const d = page.live, r = d.works.find(x => x.id === w?.id)?.reach || 'HERE', reach = r === 'HERE' ? d.machines?.find(m => m.name === w?.machine)?.reach : r; return `${w?.machine || 'Its computer'} ${WAITS[reach] || 'does not answer now'}`; };
 const listed = (x, d) => { const w = d.works.find(w => w.id === x.work); return !!w && [...w.needs, ...w.ready].some(y => y.id === x.id); };
-// The whole card for a need of a project. `settled` is set when it was closed meanwhile and only stays because the page holds still or the owner has it open.
+// The whole card for a need of a project. `settled` is set when it was closed meanwhile and only stays because the page holds still or the owner has it open, `away` says why its computer cannot be asked now.
 export function cardOf(n) {
   const w = workOf(n.work), in_ = w => w && [...w.needs, ...w.ready].find(x => x.id === n.id), x = in_(w) || in_(page.live?.works.find(w => w.id === n.work)); if (!x) return null;
-  const old = !page.past && page.live && page.live !== S.P && S.P.works.includes(w) && !listed(x, page.live) && (!page.done.has(x.id) || page.let.has(x.id));   // one that was closed by hand stays closed, also while the page holds an older picture
+  if (page.past) return x; const st = standsAs(x); if (st === 'AWAY') return { ...x, away: silence(w) };
+  const old = st === 'GONE' && page.live !== S.P && S.P.works.includes(w) && (!page.done.has(x.id) || page.let.has(x.id));   // one that was closed by hand stays closed, also while the page holds an older picture
   return old ? { ...x, settled: settledAs(x) } : x;
 }
 export const needsOf = (p, put = false) => p.needs.filter(n => put || !n.put).map(n => ({ n, x: cardOf(n) })).filter(c => c.x);
-export const keptOf = (p, tid) => [...page.touched.values()].filter(k => k.pid === p.pid && (tid === undefined || (p.moved?.[k.task] || k.task) === tid) && !p.needs.some(n => n.id === k.x.id)).map(k => ({ n: { id: k.x.id, work: k.x.work, task: k.task, title: k.x.title, since: k.x.since, urgent: false, ready: k.x.kind === 'READY' }, x: page.done.has(k.x.id) && !page.let.has(k.x.id) ? k.x : { ...k.x, settled: settledAs(k.x) } }));   // one that was closed by hand keeps its Undo, also when a newer picture came
+export const keptOf = (p, tid) => [...page.touched.values()].filter(k => k.pid === p.pid && (tid === undefined || (p.moved?.[k.task] || k.task) === tid) && !p.needs.some(n => n.id === k.x.id)).map(k => ({ n: { id: k.x.id, work: k.x.work, task: k.task, title: k.x.title, since: k.x.since, urgent: false, ready: k.x.kind === 'READY' }, x: page.done.has(k.x.id) && !page.let.has(k.x.id) ? k.x : { OPEN: () => k.x, AWAY: () => ({ ...k.x, away: silence(workOf(k.x.work)) }), GONE: () => ({ ...k.x, settled: settledAs(k.x) }) }[standsAs(k.x)]() }));   // one that was closed by hand keeps its Undo, also when a newer picture came. OPEN: its computer answers again, and the page still holds the picture from before
 export const openNeeds = p => needsOf(p).filter(c => !c.x.settled && !c.n.ready && !page.done.has(c.n.id));
 export const results = p => needsOf(p).filter(c => !c.x.settled && c.n.ready && !page.done.has(c.n.id));
-/** Questions that the owner put away: of one task, or with null those that belong to no task of the list. They count nowhere and are never lost. */
-export const putOf = (p, tid) => needsOf(p, true).filter(c => c.n.put && !c.n.ready && !c.x.settled && (tid ? c.n.task === tid : !p.tasks.some(t => t.id === c.n.task)));
+/** Questions that the owner put away: of one task, or with null all of the project, without those of the tasks marked as done. They count nowhere and are never lost. */
+export const putOf = (p, tid) => needsOf(p, true).filter(c => c.n.put && !c.n.ready && !c.x.settled && (tid ? c.n.task === tid : !p.tasks.some(t => t.id === c.n.task && t.closed)));
 /** The question that a session waits with. One that was put away counts here only when the session cannot go on without it. */
 export const askedBy = (p, work) => { const cs = needsOf(p, true).filter(c => c.n.work === work && !c.n.ready && !c.x.settled && !page.done.has(c.n.id)); return cs.find(c => !c.n.put) || cs.find(c => c.x.blocks); };
 export const wants = x => x.kind === 'DO' ? 'you' : x.tool || x.permission || x.kind === 'ALLOW' ? 'a permission' : 'an answer';
@@ -77,7 +86,7 @@ export function atWork(p, works) {
 }
 /** Only a project in which nothing works and nothing waits can be put away from the first page. */
 export const canPut = p => p.open && !page.past && ['REST', 'HALTED', 'PUT'].includes(stateOf(p)) && !openNeeds(p).length && !results(p).length;
-export const isOpenNow = id => !!page.live && page.live.works.some(w => [...w.needs, ...w.ready].some(y => y.id === id));
+export const isOpenNow = x => !!page.live && standsAs(x) !== 'GONE';   // while nobody knows, it is not called closed
 
 // ---------- tasks, steps, agents ----------
 const RANK = { NEEDS: 0, ASKS: 0, STILL: 1, LIMIT: 1, WORKING: 2, WAITING: 3, AWAY: 4, HALTED: 5, PAUSED: 5, DONE: 6 };

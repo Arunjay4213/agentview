@@ -39,7 +39,7 @@ def run(name, tmp):
         else: print(line, flush=True); bad.append(line)
     if p.wait(): bad.append(name)
     stop()
-bad = []; parts = sys.argv[1:] or ['focus', 'put', 'back', 'narrow', 'link', 'news', 'order', 'write', 'away', 'place']
+bad = []; parts = sys.argv[1:] or ['focus', 'put', 'back', 'narrow', 'link', 'news', 'order', 'write', 'away', 'place', 'press', 'words']
 with tempfile.TemporaryDirectory(prefix='agentview-test-') as tmp:
     for i in range(0, len(parts), 2):   # two at a time
         ts = [threading.Thread(target=part, args=(x, tmp)) for x in parts[i:i + 2]]

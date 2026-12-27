@@ -1,19 +1,19 @@
 <!doctype html><meta charset="utf-8">
 <style>
-@font-face { font-family: Geist; src: url(../../page/fonts/geist-latin-wght-normal.woff2); font-weight: 100 900; }
+@font-face { font-family: Archivo; src: url(../../page/fonts/archivo-latin-wdth-normal.woff2); font-weight: 100 900; font-stretch: 62% 125%; }
 @font-face { font-family: 'Geist Mono'; src: url(../../page/fonts/geist-mono-latin-wght-normal.woff2); font-weight: 100 900; }
-:root { --bg: #fdfcfc; --ink: #09090b; --muted: #5f5e5a; --line: #c6c4bf; --soft: #e4e2de; --surface: #f1efec; --hot: #ff6600; --good: #1f7a4d; --edge: #c6c4bf; --on: #09090b; --onmuted: #5f5e5a; }
+:root { --bg: #ffffff; --hot: #ffcc00; --edge: #a9aeb4; --on: #121416; --onmuted: #565b61; }
 :root.dark { --edge: #3d444d; --on: #f0f6fc; --onmuted: #9198a1; }
 * { box-sizing: border-box; margin: 0; }
-body { font: 16px/1.45 Geist, sans-serif; color: var(--on); -webkit-font-smoothing: antialiased; background: transparent; }
+body { font: 16px/1.45 Archivo, sans-serif; color: var(--on); -webkit-font-smoothing: antialiased; background: transparent; }
 #stage { position: relative; }
 .label { font: 500 12px/1.3 'Geist Mono', monospace; letter-spacing: .08em; text-transform: uppercase; color: var(--onmuted); }
-.window { position: absolute; background: var(--bg); border: 1px solid var(--edge); border-radius: 10px; overflow: hidden; }
+.window { position: absolute; background: var(--bg); border: 1px solid var(--edge); border-radius: 2px; overflow: hidden; }
 .window img { display: block; width: 100%; height: auto; }
 .pointer { position: absolute; width: 22px; height: 22px; overflow: visible; }
 </style>
 <body><div id="stage"></div>
 <script>
-const pointer = (x, y, down) => `<svg class="pointer" style="left:${x - 2}px;top:${y - 1}px;transform:scale(${down ? .86 : 1});transform-origin:2px 1px" viewBox="0 0 22 22"><path d="M2 1.5v16l4.3-4 2.7 6 2.7-1.2-2.7-5.9h5.8z" fill="#09090b" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+const pointer = (x, y, down) => `<svg class="pointer" style="left:${x - 2}px;top:${y - 1}px;transform:scale(${down ? .86 : 1});transform-origin:2px 1px" viewBox="0 0 22 22"><path d="M2 1.5v16l4.3-4 2.7 6 2.7-1.2-2.7-5.9h5.8z" fill="#121416" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
 function show(o) { document.documentElement.classList.toggle('dark', !!o.dark); const s = document.getElementById('stage'); s.style.width = o.width + 'px'; s.style.height = o.height + 'px'; s.innerHTML = o.html || ''; }
 </script>

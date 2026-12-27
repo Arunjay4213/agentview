@@ -120,7 +120,7 @@ def main():
         server.shutdown(); server.server_close()
         try: line.shutdown(socket.SHUT_RDWR)
         except OSError: pass   # macOS: the other end is gone already
-        line.close(); r = go(M.send, me, text='x', **b); want('the computer is off', (r['state'], r['why']), (D.REFUSED, 'box does not answer.'))
+        line.close(); want('nobody could look at its screen', M.on_screen(me, 'box.' + sid).get('state'), 'NO_ANSWER'); r = go(M.send, me, text='x', **b); want('the computer is off', (r['state'], r['why']), (D.REFUSED, 'box does not answer.'))
     except Exception as e: import traceback; traceback.print_exc(); bad.append(repr(e))
     finally:
         s = subprocess.run(['tmux', '-L', M.SERVER, 'display-message', '-p', '#{socket_path}'], capture_output=True, text=True).stdout.strip() or os.path.join(D.tmux_folder(), M.SERVER); subprocess.run(['tmux', '-L', M.SERVER, 'kill-server'], capture_output=True)

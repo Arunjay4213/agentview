@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentview"
-version = "0.2.0"
+version = "0.3.0"
 description = "A local web page that shows what all your Claude Code sessions are doing, and lets you answer them."
 readme = "README.md"
 license = "MIT"

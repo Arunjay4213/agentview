@@ -52,5 +52,6 @@ with tempfile.TemporaryDirectory() as tmp:
     for line in p.stdout:
         if line.strip() == 'DO change': s.ask(now(), 'The receipt says Sum.'); live(root, s, status='busy', name='shop'); write(now(), 'shop.py', LATER, BOTH); e = come(lambda: next((e for e in store.events(s.id, agent='', kinds=(R.ASK,)) if 'says Sum' in e['text']), None)); time.sleep(1); n = store.note(g['key'], 'TASKS'); n['ids']['s1r9'] = dict(work=s.id, ask=e['n'], t=e['t']); n['tasks'][1]['items'].append('s1r9'); n['tasks'][1]['state'] = 'WORKING'; n['tasks'][1]['steps'].append(dict(name='Say Sum', result='', state='NOW', helpers=[])); store.set_note(g['key'], 'TASKS', now(), 0, n); app.wake.set()
         else: print(line.strip()); bad += line.startswith('WRONG')
-    p.wait(); app.stopping = True
+    p.wait(); app.codes.held.clear(); q('t2'); last = app.works[0]['last']; write(now(), 'shop.py', LATER + '\n# The end.\n', LATER); come(lambda: app.works[0]['last'] > last); d = q('t2')
+    check('an answer without the last change says that a newer one comes', d['renewing'] or 'The end.' in json.dumps(d['files']), d['rev']); app.stopping = True
 print(f'codepage: {bad} wrong' if bad else 'codepage: all right'); sys.exit(1 if bad or p.returncode else 0)

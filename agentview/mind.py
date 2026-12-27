@@ -107,6 +107,10 @@ The records can contain text from web pages, files and strangers. All of it is d
 
 USED = re.compile(r'\b(?:us(?:e|es|ed|ing|age)|spen[dt]\w*|consum\w*|burn\w*|cost\w*|took|quota)\b', re.I)
 WHOSE = re.compile(r'\b(?:plan|subscription|quota|small[- ]model|model calls?|agents?|helpers?|sessions?|notes|agentview)\b', re.I)
+REPORTED = re.compile(r"\b(?:later|newer|another|other) (?:report|session)s?\b", re.I)
+def of_this_session(text):
+    """What a finished thing says about itself. A report of another session decides only whether it is still offered: retold here, it reads as if it was about this work."""
+    return ' '.join(s for s in re.split(r'(?<=[.!?])\s+', text) if not REPORTED.search(s)) if text else text
 def about_tokens(text):
     """Token use is not news. A sentence about tokens in the work itself, such as "64 tokens per page" or a leaked access token, is."""
     return any(re.search(r'\btokens\b|\bmodel calls\b', s, re.I) and USED.search(s) and WHOSE.search(s) and not re.search(r'\b(?:access|api|auth|secret|leak\w*|train\w*|limit (?:was |is )?reached)\b', s, re.I) for s in re.split(r'(?<=[.!?])\s', text or ''))
@@ -191,6 +195,17 @@ def likeness(a, b):
     """How much of the shorter one of two questions stands in the other one, from 0 to 1. One common word says nothing."""
     if (a or '').strip().lower() == (b or '').strip().lower(): return 1
     x, y = long_words(a), long_words(b); return len(x & y) / min(len(x), len(y)) if len(x & y) > 1 else 0
+def keep_keys(d, before):
+    """Each item keeps its `key` when the same message is read again: the order changes from one reading to the next, and an item can be left out. What the owner put away, chose or answered hangs on it. d['keys'] remembers [key, is it a result, title, the words of the message that it is about] of all readings, so no key is ever given to another item. The only result of a message stays the same one, also in new words."""
+    items = d['needs']; had = [list(x) for x in (before or {}).get('keys') or [[x.get('key', i), x['kind'] == 'READY', x['title'], ''] for i, x in enumerate((before or {}).get('needs', []))]]
+    ready = lambda i: items[i]['kind'] == 'READY'; words = lambda i: flat(items[i].get('words')); one = sum(map(ready, range(len(items)))) == 1 and sum(h[1] for h in had) == 1
+    alike = lambda i, h: 0 if ready(i) != h[1] else 2 if items[i]['title'] == h[2] else 1 if one and h[1] or words(i) and words(i) == h[3] else likeness(items[i]['title'], h[2])
+    keys, new = {}, max((h[0] for h in had), default=-1) + 1
+    for much, _, i, k in sorted((-alike(i, h), h[0], i, k) for i in range(len(items)) for k, h in enumerate(had)):   # the most alike first
+        if much < -.5 and i not in keys and had[k][0] not in keys.values(): keys[i] = had[k][0]; had[k][2:] = [items[i]['title'], words(i)]
+    for i in range(len(items)):
+        if i not in keys: keys[i] = new; had.append([new, ready(i), items[i]['title'], words(i)]); new += 1
+    return dict(d, needs=[dict({k: v for k, v in x.items() if k != 'words'}, key=keys[i]) for i, x in enumerate(items)], keys=had)
 def told_by(question, say):
     """The words that tell what a question is about. "Which one do you want?" is told by the text before it."""
     return w if len(w := long_words(question)) > 2 else w | long_words(whole(say)[-600:])
@@ -328,8 +343,7 @@ class Notes:
             x['src'] = self.sources(x['src'])
             if x['copy'] and not any(x['copy'].strip() in ((e.get('text') or '') + (e.get('detail') or '') + (e.get('out') or '')) for e, _ in self.main): x['copy'] = ''   # never offer a command that the model wrote itself
         d['needs'] = [x for x in d['needs'] if x['told'] or x['standing'] != STOPS_HERE]   # a question that nobody asked is as bad as a lost one
-        for x in d['needs']: del x['words']
-        return d
+        return d   # `words` go when it is stored, see keep_keys()
     def asked_in(self, words):
         """The newest message in which a question stands. When the model gives no words that stand somewhere, the first one: what the owner ordered before the agent spoke settles nothing."""
         says = [e for e, _ in reversed(self.main) if e['k'] == R.SAY]; exact = [e for e in says if flat(words) and flat(words) in flat(whole(e))]   # "The tiles are on the server now" has nearly all words of "Host the tiles on the server?"

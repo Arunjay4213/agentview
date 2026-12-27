@@ -27,7 +27,9 @@ def ended(role, after):
     took = time.time() - t; got = texts(db); store = Store(db); home = Home(root, store=store); home.scan()
     while home.unread: home.scan()
     store.flush(); whole = texts(db); store.db.close(); out[role] = (code, took < 5.5, 0 < got[0] < whole[0], whole == full); print('ending:', role, 'took', round(took, 1), 's, read before', got, 'of', full, 'which takes', round(reads, 1), 's')
-store = Store(tmp + '/full.db'); home = Home(root, store=store); t0 = time.time(); home.scan(); store.flush(); full = texts(tmp + '/full.db'); reads = time.time() - t0
+store = Store(tmp + '/full.db'); home = Home(root, store=store); t0 = time.time(); home.scan()
+while home.unread: home.scan()   # a long session is read in parts
+store.flush(); full = texts(tmp + '/full.db'); reads = time.time() - t0
 out = {}; ts = [threading.Thread(target=ended, args=(r, 1.2 + reads * .3)) for r in ('collect', 'serve')]; [t.start() for t in ts]; [t.join() for t in ts]
 for role in ('collect', 'serve'): want(f'{role}: ends in time, in the middle of the reading, and the next start has everything once', out.get(role), (0, True, True, True))
 store.ending = True; more = Session(root, tmp + '/shop'); more.ask(NOW - MIN, 'And the plums.'); more.f.flush(); home.scan(); want('a reading that was cut off is not taken for a finished one', home.unread > 0, True); store.db.close()

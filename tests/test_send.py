@@ -19,7 +19,7 @@ if not [a for a in sys.argv[1:] if not a.startswith('PICTURES=')]:   # all parts
 
 tmp = tempfile.mkdtemp(prefix='agentview-test-'); root, tmux, ids, windows = tmp + '/claude', f'agentview-auto{os.getpid()}p', {}, []; os.makedirs(root); os.makedirs(tmp + '/bin'); open(root + '/trick', 'w').close()
 with open(tmp + '/bin/claude', 'w') as f: f.write(f'#!/bin/sh\nexec {sys.executable} {HERE}/test_manage.py claude {root} "$@"\n')
-os.chmod(tmp + '/bin/claude', 0o755); env = {k: v for k, v in os.environ.items() if not k.startswith(('TMUX', 'CLAUDE'))} | dict(PATH=tmp + '/bin:' + os.environ['PATH'])
+os.chmod(tmp + '/bin/claude', 0o755); env = {k: v for k, v in os.environ.items() if not k.startswith(('TMUX', 'CLAUDE'))} | dict(TMUX_TMPDIR=tmp, PATH=tmp + '/bin:' + os.environ['PATH'])
 def tm(*a): return subprocess.run(['tmux', '-L', tmux, '-f', '/dev/null', *a], capture_output=True, text=True, env=env)
 def session(name, what='IDLE', trick='', folder=None, window=False):
     sid = ids[name] = str(uuid.uuid4()); at = f'{tmp}/{folder or name}'; os.makedirs(at, exist_ok=True); cmd = [sys.executable, HERE + '/test_deliver.py', 'stand-in', root, sid, what, trick]
@@ -39,7 +39,7 @@ def start(port=0, version=''):
 
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))   # what was started here ends with this program
 try:
-    for name, more in dict(rests={}, slow=dict(trick='late 2'), slower=dict(trick='late 8'), held=dict(trick='draft'), next=dict(trick='asks next'), closes={}, asks=dict(what='QUESTION'), window=dict(window=True), one=dict(folder='pair'), two=dict(folder='pair'), begins={}, types={}, asker=dict(trick='asks next'), quits={}, three=dict(folder='trio'), four=dict(folder='trio')).items(): session(name, **more)
+    for name, more in dict(rests={}, quick=dict(trick='late .4'), back={}, unsure={}, first=dict(trick='asks next'), slow=dict(trick='late 2'), slower=dict(trick='late 8'), held=dict(trick='draft'), next=dict(trick='asks next'), closes={}, asks=dict(what='QUESTION'), window=dict(window=True), one=dict(folder='pair'), two=dict(folder='pair'), begins={}, types={}, asker=dict(trick='asks next'), quits={}, three=dict(folder='trio'), four=dict(folder='trio'), hidden=dict(what='PERMISSION', trick='not recorded'), apart={}).items(): session(name, **more)
     a, port = start(); p = subprocess.Popen(['node', HERE + '/send.mjs', f'http://127.0.0.1:{port}/', root, json.dumps(ids), *sys.argv[1:]], stdout=subprocess.PIPE, text=True)
     for line in p.stdout:   # the browser says when something has to happen
         line = line.strip(); do, _, what = line.removeprefix('DO ').partition(' ')

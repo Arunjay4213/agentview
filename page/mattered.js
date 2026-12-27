@@ -3,8 +3,8 @@ import { S, now, clean, plural } from '/common.js';
 import { KIND } from '/draw.js';
 import { to, tiles, workOf } from '/state.js';
 
-/** What stands behind a sentence, in a word or two. The records decide it, see behind() in app.py. */
-const BEHIND = { TESTS_PASSED: n => `${plural(n, 'test')} passed`, TESTS_RAN: () => 'tests were run, the records do not say how many passed', TESTS_FAILED: n => n ? `${plural(n, 'test')} failed` : 'the tests failed', BUILT: () => 'the build passed', BUILD_FAILED: () => 'the build failed', COMMAND: () => 'seen in the records, no test', REPORT: () => 'reported to it, no test', WORDS: () => 'only the agent says so', NO_TEST: () => 'no test' };
+/** What stands behind a sentence, in a word or two. The records decide it, see behind() in app.py. For NO_TEST nothing is said: a check that is no known test command can still have been there. */
+const BEHIND = { TESTS_PASSED: n => `${plural(n, 'test')} passed`, TESTS_RAN: () => 'tests were run, the records do not say how many passed', TESTS_FAILED: n => n ? `${plural(n, 'test')} failed` : 'the tests failed', BUILT: () => 'the build passed', BUILD_FAILED: () => 'the build failed', COMMAND: () => 'the records show it', REPORT: () => 'a subagent or a command reported it', WORDS: () => 'only the agent says so' };
 export const behind = b => b ? BEHIND[b.kind]?.(b.n) || '' : '';
 export const MOST = 7, ASKS = 3;   // sentences for one absence, however long it was, and how many of them may be questions: the first page shows all of those anyway
 const TURNS = ['FINISHED', 'FAILED', 'BROKE_RULE', 'BEYOND_REQUEST', 'HARD_TO_UNDO', 'DECIDED_ALONE', 'CHANGED_PLAN'];   // a result, a failure, a decision. Something found or repaired on the way is none, unless the notes call it most important

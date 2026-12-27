@@ -3,15 +3,18 @@
 The page itself cuts the files into pieces and finds who uses what. Here it is decided what may leave: only files that an agent wrote or
 read in this work, never a file with secrets, and always with the secrets removed from the text.
 """
+import array
 import collections, ctypes
 import difflib
+import functools
 import hashlib
 import json
 import os
+import pickle
 import re
-import sys
 import threading
 import time
+import zlib
 
 from . import code as C
 from . import pieces as P
@@ -60,13 +63,21 @@ def marked(old, new):
     a, b = old.split('\n'), new.split('\n'); rows = [l for l in difflib.unified_diff(a, b, n=3, lineterm='')][2:]; out = [] if not b or rows[1:2] and rows[1][1:] == b[0] else ['  ' + b[0]]
     return '\n'.join(out + ['  (more lines)' if l.startswith('@@') else l[0] + ' ' + l[1:] for l in rows if not (l.startswith('@@') and l is rows[0])])
 def few_areas():
-    """The memory of each thread comes from an area of its own, and what is free in one is of no use to another. Two are enough here: with all large projects open that is about a third less."""
-    try: ctypes.CDLL(None).mallopt(-8, 2)   # M_ARENA_MAX
+    """The memory of each thread comes from an area of its own, and what is free in one is of no use to another. Two are enough here: with all large projects open that is about a third less.
+    A large text, such as an answer on its way out, gets a place of its own, which goes back as soon as it is let go. Left to itself, the C library stops doing that after the first one."""
+    try: c = ctypes.CDLL(None); c.mallopt(-8, 2); c.mallopt(-3, 1 << 18)   # M_ARENA_MAX, M_MMAP_THRESHOLD
     except (OSError, AttributeError): pass   # only Linux has it
 def give_back():
     """Python keeps the memory of texts that it let go. On a laptop with little memory it goes back to the system."""
     try: ctypes.CDLL(None).malloc_trim(0)
     except (OSError, AttributeError): pass   # only Linux has it
+def pack(d):
+    """An answer holds each file twice, without and with the change, and most of the time nobody looks at it. It waits compressed."""
+    return zlib.compress(pickle.dumps(d, 5), 1)
+def unpack(z): return pickle.loads(zlib.decompress(z))   # only what this program packed itself
+def marks(names):
+    """Names as their hashes. A file has hundreds of names, and of thousands of files it is only asked which ones they share: a set of words takes six times as much."""
+    return array.array('q', {hash(n) for n in names})
 def edge(r): return r[0], r[1] + 1
 def file_sig(f): return hash_of(f['after'])[:8] + hash_of(f['before'])[:8]   # one version of one file
 def sig_of(files): return hash_of(json.dumps([[f['name'], hash_of(f['after']), hash_of(f['before']), f['came'], f['went'], [c['id'] for c in f.get('commits', [])]] for f in files]))
@@ -75,14 +86,20 @@ def hash_of(t): return hashlib.sha256(t.encode()).hexdigest()[:12]
 class CodeView:
     """The code of the tasks of the projects on this computer."""
     def __init__(self, store, home):
-        self.store, self.home = store, home; self.copies = C.Copies(store); self.held = {}; self.renewing = set(); self.wanted = {}; self.lock = threading.Lock(); self.busy = {}; self.took = {}; self.pruned = 0; self.records = {}; self.names = {}; self.cuts = {}   # names: path -> (when it was written, its words, what it makes)
+        self.store, self.home = store, home; self.copies = C.Copies(store); self.held = {}; self.renewing = set(); self.wanted = {}; self.lock = threading.Lock(); self.busy = {}; self.took = {}; self.asked = {}; self.pruned = 0; self.records = {}; self.names = {}; self.alike = {}; self.cuts = {}   # names: path -> (when it was written, its words, what it makes). alike: hash of a text -> the same two, because the working folders of a repository have the same files
 
     def look(self, works):
         """Keeps a copy of each code file that changed, in the folders of the sessions that live now. Called again and again."""
         here = {w['folder'] for w in works if w.get('alive') and w.get('local', True) and w.get('folder')}; tops = self.tops(here); self.copies.look(tops, self.named([w for w in works if w['folder'] in here], time.time() + .4))
-        for k in [k for k, x in list(self.held.items()) if time.time() * 1000 - x[0] > UNUSED_MS]: self.held.pop(k, None)   # nobody looks at this code any more
-        if not self.held and (self.names or self.copies.blobs): self.names.clear(); self.copies.forget(); C.only_reads.cache_clear(); C._script.cache_clear(); give_back()
+        for k in [k for k, x in list(self.held.items()) if self.unused(k, x[0])]: self.drop(k)
+        if not self.held and (self.names or self.copies.blobs): self.names.clear(); self.alike.clear(); self.copies.forget(); give_back()
         if time.time() - self.pruned > 86_400: self.pruned = time.time(); self.copies.prune(int(time.time() * 1000))
+    def unused(self, key, made):
+        """Nobody looks at this code any more. A collector names a project together with its sessions, so with each new session the same project is held once more: then the older one goes a minute after the last question for it."""
+        now = time.time() * 1000; newer = isinstance(key, tuple) and any(k[0] == key[0] and x[0] > made for k, x in list(self.held.items()) if k != key)
+        return now - made > UNUSED_MS or newer and now - self.asked.get(key, 0) > 60_000
+    def drop(self, key):
+        for x in (self.held, self.wanted, self.took, self.asked): x.pop(key, None)
     def named(self, works, end=None):
         """Does a record of one of these sessions name a file? end: the time at which the reading of the records stops, to go on at the next look."""
         ids = [w['id'] for w in works if w['id'] in self.home.works]
@@ -91,7 +108,7 @@ class CodeView:
         rs = [self.records[i] for i in ids]; return lambda path: any(r.names(path) for r in rs)
     def forget(self):
         """Other folders are left out now: what was read with them goes."""
-        self.held.clear(); self.wanted.clear(); self.records.clear(); self.names.clear(); self.cuts.clear(); self.copies.forget()
+        self.held.clear(); self.wanted.clear(); self.asked.clear(); self.records.clear(); self.names.clear(); self.alike.clear(); self.cuts.clear(); self.copies.forget()
     @staticmethod
     def tops(folders):
         """The outermost folders. The home folder of the user is no project, and neither is the root."""
@@ -109,7 +126,7 @@ class CodeView:
 
     def project(self, key, works):
         """All changes of a project. An answer that is a little old is given at once, and a newer one is made in the background: the page asks again by itself."""
-        old = self.held.get(key); age = time.time() * 1000 - old[0] if old else None
+        self.asked[key] = time.time() * 1000; old = self.held.get(key); age = time.time() * 1000 - old[0] if old else None
         if old and age < (KEEP_MS if self.took.get(key, 0) < 2000 else 12 * self.took[key]): return old[1:]   # a very large project takes seconds to read, and never more than a twelfth of one core
         if old and age < STALE_MS:
             if key not in self.renewing: self.renewing.add(key); threading.Thread(target=self.renew, args=(key, works), daemon=True).start()
@@ -117,6 +134,9 @@ class CodeView:
         with self.lock:
             new = self.held.get(key)
             return new[1:] if new and new is not old else self.build(key, works)
+    def behind(self, key, works):
+        """Is there a later record than the ones that the present answer was made from? Then the page has to ask again: when nothing more happens, no other sign tells it that the last change is missing."""
+        old = self.held.get(key); return bool(old and old[1]) and max((w['last'] for w in works if w['id'] in old[1].works), default=0) > old[1].newest
     def renew(self, key, works):
         try:
             with self.lock: made = self.build(key, works, keep=False)
@@ -129,11 +149,10 @@ class CodeView:
         if not works: return None, [], []
         tops = self.tops([w['folder'] for w in works]); since = max(min(w['start'] or 0 for w in works), min(int(now), max(w['last'] for w in works)) - DAYS)   # counted from the last work, so that an older project keeps its code
         for top in tops: self.copies.next[top] = 0
-        self.copies.look(tops, self.named(works), 2, wait=True); p = C.Project(self.store, works, lambda w, path, s: self.copies.texts(path, works, s, None if any(C.inside(path, t) for t in tops) and not C.OWN_TREE.match(path) else p.place(path)), self.raw, since); made = (p, tops, p.files(self.copies, tops)); self.took[key] = time.time() * 1000 - begun
+        self.copies.look(tops, self.named(works), 2, wait=True); p = C.Project(self.store, works, lambda w, path, s: self.copies.texts(path, works, s, None if any(C.inside(path, t) for t in tops) and not C.OWN_TREE.match(path) else p.place(path)), self.raw, since); p.newest = max(w['last'] for w in works); made = (p, tops, p.files(self.copies, tops)); self.took[key] = time.time() * 1000 - begun
         if keep:
             self.held[key] = (time.time() * 1000, *made)
-            while len(self.held) > 8:   # 20 to 70 MB each. With fewer, somebody who goes through all open projects waits for each of them again
-                self.held.pop(min(self.held, key=lambda k: self.held[k][0]))
+            while len(self.held) > 8: self.drop(min(self.held, key=lambda k: self.held[k][0]))   # 5 to 40 MB each. With fewer, somebody who goes through all open projects waits for each of them again
         return made
 
     def task(self, key, works, claims, task):
@@ -142,12 +161,13 @@ class CodeView:
     def task_of(self, made, claims, task):
         p, tops, paths = made
         if not p: return dict(files=[], around=[], unseen=[], replaced=[], tops=[], outside=0)
-        with p.making: return p.done.get((task, json.dumps(claims))) or self.make(made, claims, task)   # somebody who asks again before the answer is there waits for the same one
+        with p.making:
+            z = p.done.get((task, json.dumps(claims))); return unpack(z) if z else self.make(made, claims, task)   # somebody who asks again before the answer is there waits for the same one
     def make(self, made, claims, task):
         p, tops, paths = made; files = C.of_task(p, paths, next(iter(p.works.values())), claims, task); self.copies.commits_of(p, files); around, unseen = self.around(p, tops, files)
         short = lambda f: redact(self.short(p, tops, f))
-        d = p.done[task, json.dumps(claims)] = dict(files=[dict(f, name=short(f['path']), path=redact(f['path'])) for f in files], around=[dict(name=short(f), path=redact(f), text=t) for f, t in around], unseen=[[short(f), names] for f, names in unseen], replaced=[dict(name=short(x['path']), path=redact(x['path']), work=x['work'], n=x['n']) for x in C.replaced(p, paths, claims, task)], tops=tops, outside=C.outside(p, tops, claims, task), cut=bool(C.cut_short & set(tops)))
-        self.copies.squeeze(); give_back(); return d
+        d = dict(files=[dict(f, name=short(f['path']), path=redact(f['path'])) for f in files], around=[dict(name=short(f), path=redact(f), text=t) for f, t in around], unseen=[[short(f), names] for f, names in unseen], replaced=[dict(name=short(x['path']), path=redact(x['path']), work=x['work'], n=x['n']) for x in C.replaced(p, paths, claims, task)], tops=tops, outside=C.outside(p, tops, claims, task), cut=bool(C.cut_short & set(tops)))
+        p.done[task, json.dumps(claims)] = pack(d); self.copies.squeeze(); give_back(); return d
 
     def steps(self, key, works, claims, task, path, side, first, last):
         """How one piece of a task came to be, see code.grown. Only for a file that the page of this task shows."""
@@ -169,38 +189,41 @@ class CodeView:
         """[dict(name, path, work)]: the files with a change that belongs to no task, each with a session in which it can be opened. A file that no record names is left out: something else changed it, and it may not be shown. Lines of an unknown author count only when no task shows the file."""
         pr, tops, paths = self.project(key, works); out = []
         if not pr: return out   # all sessions of the project are on the other computer
+        links = {}   # a file -> the links through which an agent changed it. The records allow only these names
+        for f, to in list(pr.links.items()): f != to and links.setdefault(to, []).append(f)
         for path in pr.ready(next(iter(pr.works.values())), paths):
             who = pr.known[path][1]
             none = [s for s in who if not C.tasks_at(path, s, claims)]
             if any(by and sure for by, sure in none) or len(none) == len(who) and (who or path in pr.partly):
-                w = next((w for w in reversed(works) if w.get('local', True) and things.may(w, path) and things.real(w, path)), None)
-                if w: out.append(dict(name=redact(self.short(pr, tops, path)), path=path, work=w['id']))
+                w, at = next(((w, p) for w in reversed(works) if w.get('local', True) for p in (path, *links.get(path, ())) if things.may(w, p) and things.real(w, p)), (None, None))
+                if w: out.append(dict(name=redact(self.short(pr, tops, path)), path=at, work=w['id']))
         return out
 
     def words_of(self, path, st):
         sig = (st.st_mtime_ns, st.st_size); old = self.names.get(path)
         if old and old[0] == sig: return old
-        t = C.read(path); new = (sig, frozenset(map(sys.intern, WORD.findall(t))), frozenset(a or b for a, b in MADE.findall(t))) if t is not None else (sig, frozenset(), frozenset())
-        if len(self.names) > 4000: self.names.clear()
-        self.names[path] = new; return new
+        t = C.read(path) or ''; h = hash(t)
+        if max(len(self.names), len(self.alike)) > 10_000: self.names.clear(); self.alike.clear()
+        both = self.alike[h] = self.alike.get(h) or (marks(WORD.findall(t)), marks(a or b for a, b in MADE.findall(t)))
+        new = self.names[path] = (sig, *both); return new
     def around(self, p, tops, files):
         """The unchanged files that use a name of the changed ones, or that make a name used there. Those that no agent opened are only named."""
         changed = {f['path'] for f in files}; parsed = [f for f in files if PARSED.search(f['path'])]
         if not parsed: return [], []
-        text = lambda f: f['after'] or f['before']; made = {a or b for f in parsed for a, b in MADE.findall(text(f))}; used = {w for f in parsed for w in WORD.findall(text(f))} - made
+        text = lambda f: f['after'] or f['before']; made = {hash(n): n for f in parsed for a, b in MADE.findall(text(f)) for n in (a or b,)}; used = {hash(w) for f in parsed for w in WORD.findall(text(f))} - made.keys()   # see marks()
         out, unseen, size = [], [], 0; dirs = {os.path.dirname(f['path']) for f in parsed}; like = {}   # like: base name -> what the files with this name make, the nearest first
-        for f in parsed: like.setdefault(f['path'].rsplit('/', 1)[-1], []).append({a or b for a, b in MADE.findall(text(f))})
-        far = lambda path: min(len(os.path.relpath(os.path.dirname(path), d).split('/')) for d in dirs)
+        for f in parsed: like.setdefault(f['path'].rsplit('/', 1)[-1], []).append(set(marks(a or b for a, b in MADE.findall(text(f)))))
+        far = functools.lru_cache(None)(lambda folder: min(len(os.path.relpath(folder, d).split('/')) for d in dirs))
         for top in tops:
             for path, st in C.walk(top):
                 if path in changed or not PARSED.search(path): continue
-                _, words, makes = self.words_of(path, st); hit = words & made; own = makes & used
-                if hit or own: out.append((far(path), -len(hit) * 2 - len(own), path, makes, hit))
+                _, words, makes = self.words_of(path, st); hit = made.keys() & words; own = used.intersection(makes)
+                if hit or own: out.append((far(os.path.dirname(path)), -len(hit) * 2 - len(own), path, makes, [made[h] for h in hit]))
         out.sort(); keep = []
         for d, n, path, makes, hit in out:
             base = path.rsplit('/', 1)[-1]; kin = like.setdefault(base, [])
-            if any(len(makes & k) > .5 * max(len(makes), 1) for k in kin): continue   # a copy of a nearer file: an old version, a build, an example
-            kin.append(makes)
+            if any(len(k.intersection(makes)) > .5 * max(len(makes), 1) for k in kin): continue   # a copy of a nearer file: an old version, a build, an example
+            kin.append(set(makes))
             if not p.handled(path):
                 if hit: unseen.append((path, sorted(hit)[:60]))
                 continue

@@ -110,7 +110,7 @@ want('code: no token, no sense, too much', (post('{}'), post('{}', **good), post
 n = len(rows(here, 'box.' + SID)); port = there.port; there.off(); until('unreachable', lambda: r.reach == L.OFF); p = r.pictures()[0]
 want('state', (p['decision']['state'], p['decision']['before']['state'], p['reach'], p['last_say']['text']), (MACHINE_UNREACHABLE, WORKING, L.OFF, 'code written'))
 want('its work can still be read', len(here.events('box.' + SID)), n); want('last seen', 0 < time.time() * 1000 - r.status()['last_seen'] < 10_000)
-r2 = L.Remote('box', '127.0.0.1', port, TOKEN, here); want('after a restart here: the last picture', (r2.pictures()[0]['decision']['state'], r2.reach), (MACHINE_UNREACHABLE, L.OFF))
+r2 = L.Remote('box', '127.0.0.1', port, TOKEN, here); want('after a restart here: the last picture', (r2.pictures()[0]['decision']['state'], r2.reach), (MACHINE_UNREACHABLE, L.ASKING))
 say('said while the line was cut'); before = here.seq; there = There('there.db', port); until('back with the same store', lambda: r.reach == L.HERE and r.pictures()[0]['decision']['state'] == WORKING and same())
 want('only the new event was copied', here.seq - before, 1)
 

@@ -77,6 +77,8 @@ want('read by a command', used("cat ~/r/base/cake.tex | head -3; python3 - <<'E'
 x = Index(None, 's', '/home/u/job'); say = lambda n, k, **e: x.take(dict(dict(k=k, n=n, agent='', t=n, detail='', out='', text=''), **e))   # a commit leads to where it was made, not to a later text about it
 say(1, 'CALL', tool='Bash', detail='git add -A && git commit -qm Tidy && git log --oneline | head -2', out='b86c2f1 Tidy the helpers\n69c7bd9 Older one'); say(2, 'CALL', tool='Bash', detail='git worktree add x', out='HEAD is now at b86c2f1 Tidy'); say(3, 'SAY', text='commit b86c2f1 and 7e6d5c4 are the base'); say(4, 'SAY', text='see 7e6d5c4')
 want('the commit', (x.commits['b86c2f1']['n'], '69c7bd9' in x.commits, x.seen['7e6d5c4']['n']), (1, False, 3))
+from agentview.things import BARE   # a path is named as a whole or not at all: before a star, '<' or '$' its first half is none
+want('no half of a path', [[m[0] for m in BARE.finditer(x)] for x in ('/x/work/bakery-site/src/*.js', '~/play/view-github/*.md', '/x/bakery-site/$NAME', '/x/a.b/*.js', 'in /x/work/bakery-site.', 'src/page - all', 'see /x/bakery-site, too')], [[], [], [], [], ['/x/work/bakery-site.'], ['src/page'], ['/x/bakery-site']])
 # a folder outside of the work opens with the files that agents opened there, and with nothing else
 import tempfile, types
 from agentview.things import Things

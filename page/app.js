@@ -1,46 +1,47 @@
 // The page. It draws the picture that the local server sends, again each time the picture changes, and says what a press does.
 import { mountCode, codeLast, codeSide, pieces } from '/code/view.js';
 import { S, h, read, now, hm, at, date, act, toast, plural, morph, fieldOf, bringIn, sameAs, cover, version } from '/common.js';
-import { html, raw, sorry, list, offWords } from '/draw.js';
+import { html, raw, sorry, list, offWords, WAITS } from '/draw.js';
 import { parse, here, to, page, projectAt, pidOf, isFull, tiles, openNeeds, needsOf, askedBy, atWork, currentStep, isOpenNow } from '/state.js';
-import { home, comeHome, project, task, team, codePage, dock } from '/pages.js';
+import { home, comeHome, project, task, team, codePage, dock, aim } from '/pages.js';
 import { agentSide, leadSide, newSide, newsSide, askSide, setSide, startNew, again } from '/side.js';
 import { reading, closeReader, learn } from '/reader.js';
 import { forget, question } from '/ask.js';
-import { disarm, answeredHere, moveDraft, unsaid } from '/send.js';
+import { disarm, answeredHere, moveDraft, unsaid, holdCards } from '/send.js';
 import { record } from '/records.js';
 import { lists, forgetOrder } from '/lists.js';
 import { choose, unwrong } from '/wrong.js';
 
 const $ = id => document.getElementById(id), main = $('main'), side = $('side'), top = $('top'), left = $('lists');
-let link = 'CONNECTING', lastSeen = Date.now(), lastTry = 0, source;   // CONNECTING, LIVE, LOST. lastSeen: when the server was heard, lastTry: when the page last asked it to come back
+let link = 'CONNECTING', lastSeen = Date.now(), pictureOf = 0, lastTry = 0, source;   // CONNECTING, STARTING (it runs, and opens its store or takes its first look), LIVE, LOST. pictureOf: until when the picture on the page was the newest one, lastSeen: when the server was heard, lastTry: when the page last asked it to come back
 
 // ---------- drawing ----------
 const line = (title, text) => html`<div class="head alone"><h1>${title}</h1><p class="sub">${text}</p></div>`;
 function screen() {   // what this address shows: {main, side, crumbs, key}
   const P = S.P;
   if (!P.machines && P.problem) return { main: line('The records could not be read.', `${P.problem}. The page tries again by itself.`), crumbs: [] };
-  if (!P.works.length && P.reading) return { main: line('Reading the records.', 'The first time this can take some seconds. The page fills by itself.'), crumbs: [] };
+  if (P.starting) return { main: line('Agentview is still starting.', 'After an update this can take some minutes. The page fills by itself.'), crumbs: [] };
+  if (!P.works.length && P.reading) return { main: line('Reading the records.', 'The first time, and after an update, this can take some minutes. The page fills by itself.'), crumbs: [] };
   for (const p of P.projects || []) if (isFull(p)) learn(p.pid, p.links);
   const all = { title: 'All projects', href: to({ pid: null, tid: null, step: null, side: null }) }, [kind, id] = (here.side || '').match(/^(\w+):?(.*)$/)?.slice(1) || [];
   if (!here.pid) { const s = { news: newsSide, ask: askSide, set: setSide }[kind]?.(); return { main: home(), side: s, crumbs: [all] }; }
   const { p, bad, away } = projectAt(here.pid);
   if (!p) return { main: away ? line(`This project is on ${list(away)}.`, html`${offWords(away)} Its sessions were not read before, so they can be shown only when it answers again. The page then opens the project by itself.`) : bad ? html`${line('This project could not be read.', '')}${sorry(bad)}` : line('Opening the project.', 'Its records are being read. For a large old project this takes up to half a minute the first time.'), crumbs: [all, { title: (P.projects || []).find(x => x.pid === here.pid)?.name || 'Project', href: to({ tid: null, step: null, side: null }) }] };
-  learn(p.pid, p.links); const crumbs = [all, { title: p.name, href: to({ tid: null, step: null, side: null }) }], t = here.tid && !['team', 'code'].includes(here.tid) ? p.tasks.find(t => t.id === here.tid) : null; let m;
+  learn(p.pid, p.links); const crumbs = [all, { title: p.name, href: to({ tid: null, step: null, side: null }) }], named = here.tid && !['team', 'code'].includes(here.tid) ? p.tasks.some(t => t.id === here.tid) ? here.tid : took(p, here.tid) : null, t = named ? p.tasks.find(t => t.id === named) : null; let m;   // the notes can give a task another address while its page is open. It is drawn there at once, and rename() changes the address
   if (['team', 'code'].includes(here.tid)) crumbs[1].same = true;   // it is the title of the page as well
   if (here.tid === 'team') { m = team(p); crumbs.push({ title: 'Sessions and subagents', href: to({ side: null }) }); }
   else if (here.tid === 'code') { m = codePage(p); crumbs.push({ title: 'Code', href: to({ side: null }) }); }
-  else if (here.tid && !t && took(p, here.tid)) { const next = to({ tid: took(p, here.tid), step: null }); setTimeout(() => go(next, true, true)); m = line('Opening the task.', ''); }
   else if (here.tid && !t && nowNamed(p, here.tid)) { const n = nowNamed(p, here.tid); m = line('The main tasks of this session have names now.', html`${n.map((t, i) => html`${i > 0 && ', '}<a href="${to({ tid: t.id, step: null })}">${t.title}</a>`)}`); }
   else if (here.tid && !t) m = html`${line('This task is not in the list any more.', html`${p.moved?.[here.tid] && 'Its work now belongs to another task. '}<a href="${to({ tid: null, step: null, side: null })}">See all tasks of ${p.name}</a>`)}`;
-  else if (t) { m = task(p, t, Math.min(+here.step === here.step ? here.step : currentStep(t), Math.max(0, t.steps.length - 1))); crumbs.push({ title: t.title, href: to({ side: null, step: null }) }); }
+  else if (t) { m = task(p, t, Math.min(+here.step === here.step && t.id === here.tid ? here.step : currentStep(t), Math.max(0, t.steps.length - 1))); crumbs.push({ title: t.title, href: to({ side: null, step: null }) }); }
   else m = project(p);
   const s = kind === 'agent' && p.agents[id] ? agentSide(p, id) : kind === 'lead' && p.leads[id] ? leadSide(p, id) : kind === 'new' ? newSide(p) : kind === 'ask' ? askSide(p) : kind === 'set' ? setSide() : null;
   return { main: html`${m}${dock(p, t)}`, side: s, crumbs, p, t };
 }
+let next = null;   // the new address of the task that is on the screen, see rename()
 let drawn = null, drawnSide = null;   // the address of what is on the screen: only the same one is changed in place
 function paint() {
-  const s = screen(), key = `${here.pid}/${here.tid}`, c = s.side ? [...s.crumbs, { title: s.side.title }] : s.crumbs;
+  const s = screen(), key = `${here.pid}/${here.tid}`; next = s.t && s.t.id !== here.tid ? s.t.id : null; const c = s.side ? [...s.crumbs, { title: s.side.title }] : s.crumbs;
   const bar = page.past && html`<div class="pastbar"><b>This is what the page showed at ${at(now())}.</b><input type="range" min="0" max="${page.past.times.length - 1}" value="${page.past.i}" aria-label="Time" aria-valuetext="${at(now())}" data-range="1"><button class="btn main" data-do="now">Back to now</button></div>`;
   morph(top, String(html`<nav class="crumbs" aria-label="Where you are">${c.map((x, i) => html`${i > 0 && raw('<i aria-hidden="true">/</i>')}${i === c.length - 1 ? html`<b aria-current="page">${x.title}</b>` : html`<a class="${x.same && 'same'}" href="${x.href}">${x.title}</a>`}`)}</nav><div class="right fact">${here.pid && html`<span class="keys"><kbd>Esc</kbd> <span data-slot="esc" data-esc></span></span>`}${s.t?.steps.length > 1 && !s.side && here.step !== 'code' && html`<span class="keys"><kbd>←</kbd> <kbd>→</kbd> other steps</span>`}${s.t && !s.side && pieces(s.p, s.t) > 1 && html`<span class="keys"><kbd>J</kbd> <kbd>K</kbd> other pieces of code</span>`}<button class="link" data-wrong="1">Mark a wrong text</button><button class="link" data-side="ask">Ask</button><button class="link" data-side="set">Settings</button><span class="clock">${date(now())}, ${hm(now())}</span></div>`));
   const inner = s.side && String(html`<div class="bar0"><span class="fact">${s.t ? s.t.title : s.p ? s.p.name : 'All projects'}</span><button class="btn" data-shut="1">${sideFrom.has(here.side) ? 'Back' : 'Close'} <kbd>Esc</kbd></button></div>${s.side.body}`);
@@ -59,18 +60,26 @@ function paint() {
 }
 /** The title of the tab counts in the newest picture, also while the page still shows an older one. */
 let name = 'Agentview';
-function badge() { const n = tiles(page.live || S.P).flatMap(openNeeds).filter(c => c.n.urgent).length, t = `${n ? `(${n}) ` : ''}${name}`; if (document.title !== t) document.title = t; icon(n); }
+function badge() { if (/^\(/.test(document.title) && page.live?.machines?.some(m => WAITS[m.reach])) return; const n = tiles(page.live || S.P).flatMap(openNeeds).filter(c => c.n.urgent).length, t = `${n ? `(${n}) ` : ''}${name}`; if (document.title !== t) document.title = t; icon(n); }
+/** The task on the screen has another address in the notes now: only the address changes. The cursor and the page stay where they are. A picture that is only tried changes nothing. */
+function rename() { if (next && !trying) { drawn = `${here.pid}/${next}`; const url = to({ tid: next, step: here.step === 'code' ? 'code' : null }); next = null; go(url, true, true); } }
 /** What had the focus keeps it, also when its place was drawn anew. */
 function draw() {
   if (!S.P) return; const y = scrollY, a = document.activeElement, again = a && [main, side, left].some(x => x !== a && x.contains(a)) && !/INPUT|TEXTAREA|SELECT/.test(a.tagName) ? sameAs(a) : null;
-  const typing = cursor(); paint(); typing(); const n = again?.(); if (n && n !== document.activeElement) n.focus({ preventScroll: true }); if (scrollY !== y) scrollTo(0, y); document.dispatchEvent(new Event('drawn'));
+  const typing = cursor(); paint(); typing(); const n = again?.(); if (n && n !== document.activeElement) n.focus({ preventScroll: true }); if (scrollY !== y) scrollTo(0, y); document.dispatchEvent(new Event('drawn')); rename();
 }
+/** The title of a task that is cut off in a card stands whole below it while the pointer or the focus of the keyboard is on it. */
+function whole() {
+  for (const li of main.querySelectorAll('.tasks li[data-whole]')) delete li.dataset.whole;
+  const a = main.querySelector('.tile .tasks a:hover') || main.querySelector('.tile .tasks a:focus-visible'); if (a && a.scrollWidth > a.clientWidth) a.closest('li').dataset.whole = a.textContent;
+}
+for (const k of ['pointerover', 'focusin', 'focusout', 'drawn']) document.addEventListener(k, whole);
 function icon(n) {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="${n ? '#ff6600' : '#09090b'}"/><text x="16" y="23" font-family="sans-serif" font-size="20" font-weight="700" text-anchor="middle" fill="${n ? '#09090b' : '#fdfcfc'}">${n ? Math.min(n, 9) : '-'}</text></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="2" fill="${n ? '#ffcc00' : '#121416'}"/><text x="16" y="23" font-family="sans-serif" font-size="20" font-weight="700" text-anchor="middle" fill="${n ? '#121416' : '#ffffff'}">${n ? Math.min(n, 9) : '-'}</text></svg>`;
   const e = $('icon'), url = 'data:image/svg+xml,' + encodeURIComponent(svg); if (e.href !== url) e.href = url;
 }
 function notice() {
-  const n = $('notice'), P = S.P, t = link === 'LOST' ? `Agentview is not running or does not answer. This is the picture from ${P ? hm(lastSeen) : 'before'}. The page connects again by itself. If this stays, type agentview serve in a terminal.` : P?.problem ? `${P.problem}.` : P?.reading && P.works.length ? `Older sessions are still being read for the first time: ${P.reading} to go.` : P?.model?.trouble ? `The short sentences are not being written right now (${P.model.trouble}). States and times are still exact.` : '';
+  const n = $('notice'), P = S.P, t = link === 'LOST' ? `Agentview is not running or does not answer. This is the picture from ${pictureOf ? hm(pictureOf) : 'before'}. The page connects again by itself. If this stays, type agentview serve in a terminal.` : link === 'STARTING' && pictureOf ? `Agentview is still starting. This is the picture from ${hm(pictureOf)}. The page goes on by itself.` : turned().length && !page.past ? turned().map(m => m.reach === 'HERE' ? `${m.name} answers again.` : WAITS[m.reach] ? `${m.name} ${WAITS[m.reach]}.` : `${m.name} does not answer now.`).join(' ') : P?.problem ? `${P.problem}.` : P?.reading && P.works.length ? `Older sessions are still being read for the first time: ${P.reading} to go.` : P?.model?.trouble ? `The short sentences are not being written right now (${P.model.trouble}). States and times are still exact.` : '';
   n.hidden = !t; if (n.textContent !== t) n.textContent = t;
 }
 new ResizeObserver(() => document.documentElement.style.setProperty('--notice', $('notice').offsetHeight + 'px')).observe($('notice'));   // in a narrow window an opened panel begins below it
@@ -80,15 +89,14 @@ new ResizeObserver(() => document.documentElement.style.setProperty('--notice', 
 /** Keeps with an address how far down the owner was, so that Back leads to the same place. */
 const stood = () => { if (!reading()) history.replaceState({ ...history.state, y: Math.round(scrollY) }, ''); };
 function go(url, soft, keep) {   // keep: the same task has another address now, so what is open stays open
-  if (page.past && parseOf(url).pid !== here.pid) { leavePast(); toast('This is how it is now. Only the first page can be shown as it was.'); } const was = { ...here }; if (!soft) stood(); history[soft ? 'replaceState' : 'pushState']({}, '', url); arrive(was, keep);
+  const was = { ...here }; if (!soft) stood(); history[soft ? 'replaceState' : 'pushState']({}, '', url); arrive(was, keep);
 }
 /** Before a project has named tasks, each session stands for one. nowNamed: the named tasks of such a session. */
 const nowNamed = (p, tid) => { const l = /^s([\w-]+\.)?[0-9a-f]{8}$/.test(tid) ? p.tasks.filter(t => t.works.some(w => w.startsWith(tid.slice(1)))) : []; return l.length ? l : null; };
 /** The task that took over one that is not in the list any more: the notes say it, or it is the only task of the same session. With several of them the owner chooses. */
 const took = (p, tid) => { const l = nowNamed(p, tid); return p.tasks.find(t => t.id === p.moved?.[tid])?.id || (l?.length === 1 ? l[0].id : null); };
-const parseOf = url => { const [a] = url.slice(1).split('~'); return { pid: a.split('/')[0] || null }; };
 function arrive(was, keep, y = 0) {   // y: how far down this page was when the owner left it
-  disarm(); Object.assign(here, parse()); if (reading() && !keep) closeReader(); fromPath(was); const moved = was.pid !== here.pid || was.tid !== here.tid, turned = (was.step === 'code') !== (here.step === 'code'), newSide_ = !moved && was.side !== here.side && here.side; if (here.side && (moved || was.side !== here.side)) sideSince = Date.now();
+  disarm(); Object.assign(here, parse()); if (reading() && !keep) closeReader(); fromPath(was); if (page.past && was.pid !== here.pid) { leavePast(); toast('This is how it is now. Only the first page can be shown as it was.'); } const moved = !keep && (was.pid !== here.pid || was.tid !== here.tid), turned = (was.step === 'code') !== (here.step === 'code'), newSide_ = !moved && was.side !== here.side && here.side; if (here.side && (moved || was.side !== here.side)) sideSince = Date.now();
   if (moved || !here.side) sideFrom.clear();
   if (moved) { if (page.live && !page.past) take(); for (const k of [...page.open]) if (!/^(first|ask|said|last|list)/.test(k)) page.open.delete(k); page.find = ''; page.look = null; page.whole.clear(); for (const k of [...page.touched.keys()]) if (answeredHere(k)) page.touched.delete(k); if (was.pid === null) page.tiles.clear(); if (was.pid !== here.pid) page.talk.clear(); if (!here.pid && S.P) comeHome(); }   // an answer that arrived was seen when the owner goes on
   if (!S.P) return;
@@ -115,11 +123,11 @@ function toCard() {
   go(to({ side: null, tid: c.n.task || null, step: null })); ahead = ''; setTimeout(() => cardAt(c.n.id), 350);
 }
 function cardAt(id) { const e = document.querySelector(`[data-need="${CSS.escape(id)}"]`); if (!e) { ahead = null; return; } const y = e.getBoundingClientRect().top; if (y < 0) scrollBy(0, y - 80); const open_ = [...e?.querySelectorAll('.q') || []].find(q => !q.querySelector('[aria-pressed=true]') && !q.querySelector('input.own')?.value); focusOn(open_?.querySelector('input.own') || e?.querySelector('input, textarea') || (e.tabIndex = -1, e)); }   // never to a button: one press of Enter must not allow what was not read   // to the first question that has no answer yet
+const asked = (d, id) => !!d?.projects?.flatMap(p => p.needs || []).some(n => n.id === id && !n.put), isBack = async id => { for (let i = 0; i < 40 && !asked(page.live, id); i++) await new Promise(r => setTimeout(r, 100)); };   // the newest picture has it again
 /** Brings back what the owner put away, and leads to it. */
 async function showPut(ids) {
   const p = here.pid && projectAt(here.pid).p, shut = p && p.tasks.some(t => t.closed && p.needs.some(n => ids.includes(n.id) && n.task === t.id));
-  await act('/do/undismiss', { ids }); if (shut) toast(`${ids.length === 1 ? 'The question is' : 'The questions are'} back, and the task is open again.`); for (const i of ids) page.done.delete(i); const back = () => page.live?.projects?.flatMap(p => p.needs || []).some(n => n.id === ids[0] && !n.put);
-  for (let i = 0; i < 40 && !back(); i++) await new Promise(r => setTimeout(r, 100)); catchUp(true); leadTo(openIn(page.live).filter(x => ids.includes(x.id)));
+  await act('/do/undismiss', { ids }); if (shut) toast(`${ids.length === 1 ? 'The question is' : 'The questions are'} back, and the task is open again.`); for (const i of ids) page.done.delete(i); await isBack(ids[0]); catchUp(true); leadTo(openIn(page.live).filter(x => ids.includes(x.id)));
 }
 /** What is open in this picture: {id, pid, project, task, ready, urgent}, the urgent questions first. */
 const openIn = d => (d?.projects || []).filter(isFull).flatMap(p => p.needs.filter(n => !n.put && !page.done.has(n.id)).map(n => ({ id: n.id, pid: p.pid, project: p.name, task: n.task, ready: n.ready, urgent: n.urgent }))).sort((a, b) => b.urgent - a.urgent);
@@ -165,7 +173,7 @@ function take() { for (const w of S.P?.works || []) if (!page.live.works.some(x 
 // The part in which the pointer or the keyboard is: only there nothing may change its place. A message written in the panel must not be held up by a new card on the page beside it.
 const zone = e => [side, left].find(x => x.contains(e)) || e.closest?.('.dock') || main;   // the message box is a part of its own: it stands still while the page above it changes
 const parts = () => { const a = document.activeElement, l = [inside && at_?.isConnected && at_, a && a !== main && a !== side && [main, side, left].some(x => x.contains(a)) && zone(a)].filter(Boolean); return l.length ? l : [main, side, left]; };
-const places = l => l.flatMap(part => [...part.querySelectorAll('[data-key], [data-need], .path li, h1, h2, textarea, input')]).map(e => { const r = e.getBoundingClientRect(); return `${e.dataset.key || e.dataset.need || e.name || e.textContent.slice(0, 30)}:${Math.round(r.top)}:${Math.round(r.left)}`; }).join('|');
+const places = l => l.flatMap(part => [...part.querySelectorAll('[data-key]:not(.q, .opt), [data-need], .path li, h1, h2, textarea, input')]).map(e => { const r = e.getBoundingClientRect(); return `${e.dataset.key || e.dataset.need || e.name || e.textContent.slice(0, 30)}:${Math.round(r.top)}:${Math.round(r.left)}`; }).join('|');
 let px = -1, py = -1, stirred = Date.now(); document.addEventListener('pointermove', e => { px = e.clientX; py = e.clientY; stirred = Date.now(); }, { passive: true }); document.addEventListener('keydown', () => { stirred = Date.now(); }, true);
 const under = () => { const e = inside && document.elementFromPoint(px, py)?.closest('[data-key], [data-need], .path li, h1, h2, button, a'); return e ? [e, e.getBoundingClientRect().top] : null; };   // what the pointer rests on, and where it is
 const moved_ = (a, z) => { if (Date.now() > follow) return a !== z; const now_ = new Set(z.split('|')); return a.split('|').some(x => /^([\w-]+\.)?[0-9a-f]{8}-.*:\d+:\d+$/.test(x) && !now_.has(x)); };   // the names of cards begin with the number of their session
@@ -178,20 +186,22 @@ function cursor() {
 /** Is the field, in which somebody types what was not sent yet, gone in the newest picture? Then that picture waits. Nothing is drawn to find it out, and the receiver of the message box stays. */
 function goes() {
   const a = document.activeElement, old = S.P, talk = [...page.talk]; if (old === page.live || !writes() || !unsaid(a)) return false;
-  take(); const s = screen(), t = document.createElement('template'); S.P = old; for (const [k, v] of talk) page.talk.set(k, v); t.innerHTML = `${s.main}${s.side ? s.side.body : ''}`; return !fieldOf(a)(t.content);
+  const hold = holdCards(); take(); const s = screen(), t = document.createElement('template'); S.P = old; hold(); for (const [k, v] of talk) page.talk.set(k, v); t.innerHTML = `${s.main}${s.side ? s.side.body : ''}`; return !fieldOf(a)(t.content);
 }
 let later = 0;   // a picture that was held is tried again: what held it can be over without another event
 let trying = false;   // trying: a picture is drawn to see what it moves. What loses the focus by that was not left by the owner
 let refused = 0;   // when a press was refused, because something was not as the page showed it. Then the newest picture counts for some seconds, whatever moves
+/** The computers that began or stopped to answer since the picture on the screen. That says what can be done here at all, so it is shown at once, whatever moves. */
+const turned = () => (page.live?.machines || []).filter(m => S.P?.machines?.some(x => x.name === m.name && x.reach !== m.reach));
 function catchUp(anyway) {
-  clearTimeout(later); if (page.past || !page.live) return offer(); anyway ||= Date.now() - refused < 6000;
-  if (goes()) { later = setTimeout(catchUp, 5000); return offer(); }
+  clearTimeout(later); if (page.past || !page.live) return offer(); anyway ||= Date.now() - refused < 6000 || turned().length > 0;
+  if (goes()) { later = setTimeout(catchUp, 5000); notice(); return offer(); }
   if (!anyway && busy()) {
     if (S.P === page.live) return offer();
-    const after = Date.now() < follow, rests = !acts(), calm = after && Date.now() - stirred > 900, old = S.P, l = parts(), was = places(l), on = under(), y = scrollY, ys = side.scrollTop, typing = cursor(); trying = true; take(); draw();
-    if ((rests ? on && (!on[0].isConnected || Math.abs(on[0].getBoundingClientRect().top - on[1]) > 1) : moved_(was, places(l)) || !calm && on?.[0].isConnected && Math.abs(on[0].getBoundingClientRect().top - on[1]) > 1 || l.includes(main) && lostOne(old)) || typing() === false) { S.P = old; draw(); scrollTo(0, y); side.scrollTop = ys; later = setTimeout(catchUp, after ? 1000 : 5000); }   // the owner waits for what became of a press
-    typing(); trying = false;
-  } else { if (S.P !== page.live) take(); for (const i of page.done) page.touched.delete(i); page.done.clear(); page.tall.clear(); const typing = cursor(); draw(); typing(); }
+    const after = Date.now() < follow, rests = !acts(), calm = after && Date.now() - stirred > 900, old = S.P, l = parts(), was = places(l), on = under(), y = scrollY, ys = side.scrollTop, typing = cursor(), hold = holdCards(); trying = true; take(); draw();
+    if ((rests ? on && (!on[0].isConnected || Math.abs(on[0].getBoundingClientRect().top - on[1]) > 1) : moved_(was, places(l)) || !calm && on?.[0].isConnected && Math.abs(on[0].getBoundingClientRect().top - on[1]) > 1 || l.includes(main) && lostOne(old)) || typing() === false) { S.P = old; hold(); draw(); scrollTo(0, y); side.scrollTop = ys; later = setTimeout(catchUp, after ? 1000 : 5000); }   // the owner waits for what became of a press
+    typing(); trying = false; rename();
+  } else { stay_(); if (S.P !== page.live) take(); for (const i of page.done) page.touched.delete(i); page.done.clear(); page.tall.clear(); const typing = cursor(); draw(); typing(); }
   offer(); notice(); renew();
 }
 /** After an update the page that is open is the old one. It loads the new one by itself, once, when nobody types, reads or waits for something on it. What was typed outlives that. */
@@ -199,7 +209,9 @@ function renew() {
   const v = page.live?.version, a = document.activeElement; if (!v || !version || v === version || sessionStorage.getItem('renewed') === v || page.past || reading() || page.find || here.side === 'ask' || document.body.classList.contains('choosing') || /^(INPUT|TEXTAREA|SELECT)$/.test(a?.tagName) || !document.hidden && Date.now() - stirred < 5000) return;
   sessionStorage.setItem('stood', scrollY); sessionStorage.setItem('renewed', v); location.reload();
 }
-const lostOne = old => (old.projects || []).some(p => isFull(p) && p.needs.some(n => document.querySelector(`[data-need="${CSS.escape(n.id)}"]`) && !isOpenNow(n.id) && !page.touched.has(n.id)));   // a card that the owner touched stays on the page anyway
+/** The cards on the page whose computer cannot be asked now. Nobody closed them, so they stay when the newest picture is taken, like one that the owner touched. */
+const stay_ = () => { const { p } = here.pid && S.P && !page.past ? projectAt(here.pid) : {}; for (const c of p ? needsOf(p) : []) if (c.x.away && !page.touched.has(c.n.id) && document.querySelector(`[data-need="${CSS.escape(c.n.id)}"]`)) { const { away, ...x } = c.x; page.touched.set(c.n.id, { x, pid: p.pid, task: c.n.task }); } };
+const lostOne = old => (old.projects || []).some(p => isFull(p) && p.needs.some(n => document.querySelector(`[data-need="${CSS.escape(n.id)}"]`) && !isOpenNow(n) && !page.touched.has(n.id)));   // a card that the owner touched stays on the page anyway
 const known = new Set();   // questions that were there at the start, or that stood on a page that the owner had open. A new one is offered until then, wherever the owner is
 let onScreen = [];         // the questions of the page that is drawn
 let come = [];             // what the button leads to, see openIn()
@@ -209,7 +221,7 @@ function offer() {
   for (const n of onScreen) known.add(n.id);
   const a = names(P), z = names(live), open = openIn(live), asks = open.filter(x => !x.ready && !known.has(x.id)), ready = P === live ? [] : open.filter(x => x.ready && !a.result.includes(x.id)), other = P !== live && z['other change'].some(x => !a['other change'].includes(x)); come = asks.length ? asks : ready; b.hidden = !come.length && !other;
   const at_ = come.length && here.pid && come.every(x => x.pid === come[0].pid) && come[0].pid !== here.pid ? ` in ${come[0].project}` : '', text = come.length ? `Show ${[asks.length && plural(asks.length, 'new question'), ready.length && plural(ready.length, 'new result')].filter(Boolean).join(' and ')}${at_}` : 'Show what has changed'; if (b.textContent !== text) b.textContent = text; if (P === live) return;
-  let new_ = false; for (const w of P.works) for (const x of [...w.needs, ...w.ready]) if (!isOpenNow(x.id) && !page.done.has(x.id) && !page.tall.has(x.id)) { page.tall.set(x.id, document.querySelector(`[data-need="${CSS.escape(x.id)}"]`)?.offsetHeight || 0); new_ = true; }
+  let new_ = false; for (const w of P.works) for (const x of [...w.needs, ...w.ready]) if (!isOpenNow(x) && !page.done.has(x.id) && !page.tall.has(x.id)) { page.tall.set(x.id, document.querySelector(`[data-need="${CSS.escape(x.id)}"]`)?.offsetHeight || 0); new_ = true; }
   if (new_) draw();
 }
 document.addEventListener('pointerdown', e => { finger = e.pointerType === 'touch'; touch(e.target); }, true); document.addEventListener('input', e => touch(e.target), true); document.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') touch(e.target); }, true);
@@ -223,12 +235,13 @@ function touch(t) {
 const hold = () => { if (finger) resting = Date.now() + 2500; setTimeout(catchUp, finger ? 2600 : 200); };
 
 // ---------- the link to the server ----------
-const heard = () => { const back = link === 'LOST'; link = 'LIVE'; lastSeen = Date.now(); if (back) document.dispatchEvent(new Event('back')); };   // back: what could not be read meanwhile is read now
+const heard = () => { const back = link === 'LOST' || link === 'STARTING'; link = 'LIVE'; lastSeen = pictureOf = Date.now(); if (back) document.dispatchEvent(new Event('back')); };   // back: what could not be read meanwhile is read now
 /** Says once that a question came, for somebody who does not see the page. */
 function tell(had, d) { const old = new Set([...had.works.flatMap(w => w.needs), ...had.waited || []].map(x => x.id)), l = openIn(d).filter(x => !x.ready && !old.has(x.id)); if (l.length) $('said').textContent = l.length === 1 ? `A new question in ${l[0].project}` : `${l.length} new questions`; }
 const HEARD = {
-  picture(data) { const d = JSON.parse(data); if (!d.works) { if (!S.P) { S.P = { works: [], projects: [], ...d }; draw(); S.P = null; } return; } const first = !S.P; const had = page.live; page.live = d; for (const x of d.waited || []) known.add(x.id); heard(); if (had) tell(had, d); else for (const x of openIn(d)) known.add(x.id); if (page.past) return badge(); if (first) { S.P = d; fromPath(); draw(); const y = +sessionStorage.getItem('stood'); sessionStorage.removeItem('stood'); if (y) returnTo(y); } else if (document.hidden) return badge();   /* a page that nobody looks at is not drawn, because it would ask the server for all that it shows. Only the number in its tab stays right */ badge(); document.dispatchEvent(new Event('news')); catchUp(); notice(); },
-  alive(data) { S.skew = +data - Date.now(); heard(); notice(); },
+  picture(data) { const d = JSON.parse(data); if (d.starting || d.reading && !d.problem && !d.works?.length && page.live?.works.length) { link = 'STARTING'; lastSeen = Date.now(); notice(); if (page.live) return; }
+    if (!d.works) { if (!S.P) { S.P = { works: [], projects: [], ...d }; draw(); S.P = null; } return; } const first = !S.P; const had = page.live; page.live = d; for (const x of d.waited || []) known.add(x.id); heard(); if (had) tell(had, d); else for (const x of openIn(d)) known.add(x.id); if (page.past) return badge(); if (first) { S.P = d; fromPath(); draw(); const y = +sessionStorage.getItem('stood'); sessionStorage.removeItem('stood'); if (y) returnTo(y); } else if (document.hidden) return badge();   /* a page that nobody looks at is not drawn, because it would ask the server for all that it shows. Only the number in its tab stays right */ badge(); document.dispatchEvent(new Event('news')); catchUp(); notice(); },
+  alive(data) { S.skew = +data - Date.now(); if (link === 'STARTING') lastSeen = Date.now(); else heard(); notice(); },
   lost() { link = 'LOST'; notice(); },
 };
 // All open pages share one connection, see live.js. A browser without shared workers gets one for each page.
@@ -268,15 +281,21 @@ async function behind(id, work) {
 // A question can appear, or change into another one, just when the owner presses. Such a press does not count.
 const since_ = new Map();   // card -> [what it asks, since when that stands there]
 /** came: the owner has just opened this page, so nothing changed under the pointer */
-function cards(came) { for (const e of document.querySelectorAll('[data-need]')) { const id = e.dataset.need, what = `${e.querySelector('h2')?.textContent}|${e.querySelector('pre')?.textContent}`; if (since_.get(id)?.[0] !== what) since_.set(id, [what, came ? 0 : Date.now()]); } }
+function cards(came) { for (const e of document.querySelectorAll('[data-need]')) { const id = e.dataset.need, what = [...e.querySelectorAll('h2, pre, .q > .strong, [data-pick]')].map(x => x.textContent).join('|'); if (since_.get(id)?.[0] !== what) since_.set(id, [what, came ? 0 : Date.now()]); } }
 document.addEventListener('click', e => {
   const b = e.target.closest?.('[data-allow], [data-deny], [data-send], [data-pick]'), id = b?.closest('[data-need]')?.dataset.need; if (!id || !e.detail || Date.now() - (since_.get(id)?.[1] || 0) > 1000) return;
   e.preventDefault(); e.stopImmediatePropagation(); toast('This question appeared just now, so the press was not taken. Read it and press again.');
 }, true);
+/** These buttons go away or mean something else after a press. The second click of a double click would hit what stands there next. */
+let changed = 0;
+document.addEventListener('click', e => {
+  if (e.detail > 1 && Date.now() - changed < 700) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+  if (e.target.closest?.('[data-taskdone], [data-dismiss], [data-undismiss], [data-letgo], [data-putproject]')) changed = Date.now();
+}, true);
 document.addEventListener('click', async e => {
   const b = e.target.closest('button, a, summary, select, input, label, textarea'), d = { ...b?.dataset };   // a copy: while an answer is awaited, the button can already be drawn as another one
   if (!b) { const g = e.target.closest('[data-go]'); if (g && !getSelection().toString()) go(g.dataset.go); return; }
-  if (b.tagName === 'A') { const u = b.getAttribute('href') || ''; if (d.thing || b.target || e.metaKey || e.ctrlKey || e.shiftKey || u === '#main') return; if (u.startsWith('/work/')) { e.preventDefault(); const was = { ...here }; history.pushState(null, '', u); Object.assign(here, parse()); const by = sameAs(b); arrive(was); if (here.side) sideBy.set(here.side, by); return; } if (u.startsWith('#')) { e.preventDefault(); page.toLoose = 'loose' in d; go(u); if ('dock' in d) focusWhen('.dock textarea, .dock .btn'); if (d.toneed) setTimeout(() => cardAt(d.toneed), 350); if (b.matches('.ask') && d.key) setTimeout(() => cardAt(d.key), 350); } return; }
+  if (b.tagName === 'A') { const u = b.getAttribute('href') || ''; if (d.thing || b.target || e.metaKey || e.ctrlKey || e.shiftKey) return; if (u === '#main') { e.preventDefault(); return main.focus(); } if (u.startsWith('/work/')) { e.preventDefault(); const was = { ...here }; history.pushState(null, '', u); Object.assign(here, parse()); const by = sameAs(b); arrive(was); if (here.side) sideBy.set(here.side, by); return; } if (u.startsWith('#')) { e.preventDefault(); page.toLoose = 'loose' in d; if ('dock' in d) aim(projectAt(u.slice(1)).p); go(u); if ('dock' in d) focusWhen('.dock textarea, .dock .btn'); if (d.toneed) setTimeout(() => cardAt(d.toneed), 350); if (b.matches('.ask') && d.key) setTimeout(() => cardAt(d.key), 350); } return; }
   try {
     if (b.id === 'fresh') { const l = come; catchUp(true); leadTo(l); }
     else if (d.side) { const write = 'write' in d, part = d.part || '', same = here.side === d.side && (!d.pid || d.pid === here.pid) && !write && part === (page.part || ''); page.part = same ? '' : part; if (here.side && !same && here.side !== d.side && b.closest('#side') && !d.pid) sideFrom.set(d.side, here.side); if (!same) sideBy.set(d.side, sameAs(b)); go(d.pid && d.pid !== here.pid ? to({ pid: d.pid, tid: null, step: null, side: d.side }) : to({ side: same ? null : d.side })); if (write) focusWhen('#side [name=m]'); else if (part === 'left' && !same) showWhen('#side #left'); else if (part && !same) side.scrollTop = 0; else if (d.side === 'ask' && here.side) focusWhen('#side [name=q]'); else if (d.side === 'new' && here.side) focusWhen('#first'); }
@@ -287,9 +306,12 @@ document.addEventListener('click', async e => {
     else if (d.open || d.close) { const box = b.parentElement; d.open ? unfold(d.open) : page.open.delete(d.close); draw(); if (d.open) comeIn(box, b); }
     else if (d.proof) await proof(d.proof, d.work);
     else if (d.reproof) { proofs.delete(d.reproof); draw(); }
-    else if (d.letgo) { page.done.add(d.letgo); page.let.add(d.letgo); act('/do/dismiss', { ids: [d.letgo] }).catch(() => {}); hold(); draw(); }
-    else if (d.dismiss) { await act('/do/dismiss', { ids: [d.dismiss] }); page.done.add(d.dismiss); hold(); draw(); if (!e.detail) document.querySelector(`[data-undismiss="${CSS.escape(d.dismiss)}"]`)?.focus({ preventScroll: true }); }
-    else if (d.undismiss) { page.done.delete(d.undismiss); await act('/do/undismiss', { ids: [d.undismiss] }); draw(); if (!e.detail) document.querySelector(`[data-dismiss="${CSS.escape(d.undismiss)}"]`)?.focus({ preventScroll: true }); }
+    else if (d.letgo) { const k = page.touched.get(d.letgo); if (k) page.touched.set(d.letgo, { ...k, closed: true }); page.done.add(d.letgo); page.let.add(d.letgo); act('/do/dismiss', { ids: [d.letgo] }).catch(() => {}); hold(); draw(); }
+    else if (d.dismiss) {   // the Undo stands there before the server knows it: its next picture comes before its answer, and only the Undo holds that back
+      page.done.add(d.dismiss); hold(); draw(); if (!e.detail || finger) document.querySelector(`[data-undismiss="${CSS.escape(d.dismiss)}"]`)?.focus({ preventScroll: true });
+      try { await act('/do/dismiss', { ids: [d.dismiss] }); } catch (x) { page.done.delete(d.dismiss); draw(); throw x; }
+    }
+    else if (d.undismiss) { await act('/do/undismiss', { ids: [d.undismiss] }); await isBack(d.undismiss); page.done.delete(d.undismiss); asked(S.P, d.undismiss) ? draw() : catchUp(true); if (!e.detail) document.querySelector(`[data-dismiss="${CSS.escape(d.undismiss)}"]`)?.focus({ preventScroll: true }); }
     else if (d.showput) await showPut(d.showput.split(' '));
     else if (d.wrong) choose(e.detail ? null : sameAs(b));
     else if (d.unwrong) await unwrong(+d.unwrong);

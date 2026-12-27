@@ -11,15 +11,15 @@ export const WORD = { NEEDS: 'Needs you', NOW: 'Working', WORKING: 'Working', WA
 export const KIND = { FINISHED: 'finished', FAILED: 'failed', FIXED: 'fixed', FOUND: 'found', CHANGED_PLAN: 'plan changed', DECIDED_ALONE: 'decided without you', BROKE_RULE: 'not as you asked', BEYOND_REQUEST: 'not asked for', UNPROVEN: 'not proven', HARD_TO_UNDO: 'hard to undo', GOING_IN_CIRCLES: 'in circles' };
 const SIGN = { WORKING: 'NOW', WAITING: 'WAIT', LIMIT: 'STILL', CUT: 'FAIL', REST: 'DONE', ASKS: 'WAIT', PUT: 'WAIT', AWAY: 'NEXT', CLOSED: 'NEXT', READY: 'DONE', PAUSED: 'HALTED' };
 const DRAW = {
-  DONE: '<circle cx="10" cy="10" r="9" fill="#09090b"/><path d="M6 10.4l2.7 2.7L14 7.6" fill="none" stroke="#fff" stroke-width="1.8"/>',
-  NOW: '<circle cx="10" cy="10" r="8" fill="#fdfcfc" stroke="#09090b" stroke-width="2"/><circle cx="10" cy="10" r="4" fill="#09090b"/>',
-  WAIT: '<circle cx="10" cy="10" r="8" fill="#fdfcfc" stroke="#09090b" stroke-width="2"/><path d="M10 5.6V10l3 2" fill="none" stroke="#09090b" stroke-width="1.8"/>',
-  NEEDS: '<circle cx="10" cy="10" r="9.5" fill="#ff6600"/><path d="M10 4.6v6.4M10 13.2v2.2" stroke="#09090b" stroke-width="2.2"/>',
-  NEXT: '<circle cx="10" cy="10" r="7" fill="#fdfcfc" stroke="#8a8780" stroke-width="1.5"/>',
-  LOST: '<circle cx="10" cy="10" r="8" fill="#fdfcfc" stroke="#5f5e5a" stroke-width="2"/><path d="M7 7l6 6M13 7l-6 6" stroke="#5f5e5a" stroke-width="1.8"/>',
-  HALTED: '<circle cx="10" cy="10" r="8" fill="#fdfcfc" stroke="#5f5e5a" stroke-width="2"/><path d="M8 6.8v6.4M12 6.8v6.4" stroke="#5f5e5a" stroke-width="2"/>',
-  STILL: '<circle cx="10" cy="10" r="9" fill="#c2410c"/><path d="M5.5 10h9" stroke="#fff" stroke-width="2.4"/>',
-  FAIL: '<circle cx="10" cy="10" r="9" fill="#c2410c"/><path d="M7 7l6 6M13 7l-6 6" stroke="#fff" stroke-width="2"/>' };
+  DONE: '<circle cx="10" cy="10" r="9" fill="#121416"/><path d="M6 10.4l2.7 2.7L14 7.6" fill="none" stroke="#fff" stroke-width="1.8"/>',
+  NOW: '<circle cx="10" cy="10" r="8" fill="#ffffff" stroke="#121416" stroke-width="2"/><circle cx="10" cy="10" r="4" fill="#121416"/>',
+  WAIT: '<circle cx="10" cy="10" r="8" fill="#ffffff" stroke="#121416" stroke-width="2"/><path d="M10 5.6V10l3 2" fill="none" stroke="#121416" stroke-width="1.8"/>',
+  NEEDS: '<circle cx="10" cy="10" r="9.5" fill="#ffcc00"/><path d="M10 4.6v6.4M10 13.2v2.2" stroke="#121416" stroke-width="2.2"/>',
+  NEXT: '<circle cx="10" cy="10" r="7" fill="#ffffff" stroke="#878d93" stroke-width="1.5"/>',
+  LOST: '<circle cx="10" cy="10" r="8" fill="#ffffff" stroke="#565b61" stroke-width="2"/><path d="M7 7l6 6M13 7l-6 6" stroke="#565b61" stroke-width="1.8"/>',
+  HALTED: '<circle cx="10" cy="10" r="8" fill="#ffffff" stroke="#565b61" stroke-width="2"/><path d="M8 6.8v6.4M12 6.8v6.4" stroke="#565b61" stroke-width="2"/>',
+  STILL: '<circle cx="10" cy="10" r="9" fill="#b63c0b"/><path d="M5.5 10h9" stroke="#fff" stroke-width="2.4"/>',
+  FAIL: '<circle cx="10" cy="10" r="9" fill="#b63c0b"/><path d="M7 7l6 6M13 7l-6 6" stroke="#fff" stroke-width="2"/>' };
 export const sign = s => raw(`<svg class="g" viewBox="0 0 20 20" aria-hidden="true">${DRAW[SIGN[s] || s] || DRAW.NEXT}</svg>`);
 /** The word for the state of a task. A step or an agent can also be stopped by somebody else, a task only by the owner. */
 export const taskWord = t => t.state === 'HALTED' ? 'You stopped it' : WORD[t.state];
@@ -29,8 +29,10 @@ export const span = ms => { const m = Math.max(1, Math.round(ms / 6e4)); return 
 export const since = t => span(now() - t);
 export const when = t => at(t);
 export const list = (a, f = x => x) => a.map((x, i) => html`${i > 0 && (i === a.length - 1 ? ' and ' : ', ')}${f(x)}`);
+/** A computer that is there and gives no picture now, by its `reach`. The words of `WAITS` in remote.py. */
+export const WAITS = { ASKING: 'is being asked', STARTING: 'is still starting', BUSY: 'answers too slowly now' };
 /** Why these computers do not answer, and since when. */
-export const offWords = names => names.map(n => { const m = S.P.machines.find(m => m.name === n) || {}; return m.problem ? `${n} cannot be read: ${m.problem}` : m.reach === 'HERE' ? `${n} does not answer now.` : m.reach === 'NEVER_REACHED' ? `${n} is not reached yet.` : `${n} is off, last seen ${at(m.last_seen)}.`; }).join(' ');
+export const offWords = names => names.map(n => { const m = S.P.machines.find(m => m.name === n) || {}; return m.problem ? `${n} cannot be read: ${m.problem}` : m.reach === 'HERE' ? `${n} does not answer now.` : WAITS[m.reach] ? `${n} ${WAITS[m.reach]}.` : m.reach === 'NEVER_REACHED' ? `${n} is not reached yet.` : `${n} is off, last seen ${at(m.last_seen)}.`; }).join(' ');
 
 // What the server is asked for while the page is drawn. The page is drawn again when the answer is there. `v`: when it changes, the old answer is shown until the new one comes.
 const got = new Map();

@@ -12,8 +12,10 @@ import sqlite3
 import threading
 import time
 import zlib
+from contextlib import contextmanager
 
 from . import private, projects, records
+from .mind import keep_keys
 from .state import NOT_ASKED, ON
 from .redact import redact_all
 
@@ -60,6 +62,13 @@ def picture_without(d, sid):
 def damaged(e):
     """Is the file itself broken? "Locked" and "full" are of another class, and they go away."""
     return type(e) is sqlite3.DatabaseError
+def reason_of(e):
+    """What an error means for a press on the page. It stands behind "That did not work: "."""
+    text = str(e) if isinstance(e, sqlite3.Error) else ''
+    if 'full' in text or getattr(e, 'errno', None) == errno.ENOSPC: return 'the disk is full. Make room, then press again.'
+    if 'locked' in text: return 'another program holds the database of Agentview. Press again in a moment.'
+    if damaged(e): return 'the database of Agentview is damaged. Start Agentview again: it puts this file aside and reads the records anew.'
+    return f'an error in Agentview ({type(e).__name__})'
 def trouble(e, path=''):
     """What an error that stops everything means for the owner, in one sentence without its last point."""
     text = str(e) if isinstance(e, sqlite3.Error) else ''
@@ -117,9 +126,21 @@ class Store:
             if old and not private.left_folders(): private.leave_out(old)
             self.rows("delete from kv where k='left out'")
 
+    @contextmanager
+    def together(self):
+        """Many writes as one: all of them, or none. The disk is asked once and not for each of them, which on a busy disk is the difference between a second and minutes."""
+        with self.lock:
+            self.db.execute('begin immediate')
+            try: yield; self.db.execute('commit')
+            except BaseException:
+                if self.db.in_transaction: self.db.execute('rollback')
+                raise
     def write(self, *parts):
         """Some statements together, each with its rows: all of them, or none. After an error the next write can begin."""
         with self.lock:
+            if self.db.in_transaction:   # inside of together(), which ends it
+                for q, rows in parts: self.db.executemany(q, rows)
+                return
             self.db.execute('begin immediate')
             try:
                 for q, rows in parts: self.db.executemany(q, rows)
@@ -255,6 +276,12 @@ class Store:
         self.flush()
         with self.lock: return [dict(sid=s, e=json.loads(b)) for s, b in self.db.execute('select sid, body from event where seq>? order by seq limit ?', (seq, limit))]
 
+    def through(self, sid, by, start, more=''):
+        """(agent, n, seq, body) of the events of one session whose `seq` or `t` is at least `start`, in the order of that column. Read in parts: a long session has 50 MB of them, and most of what all of them at once take is not given back."""
+        ask = lambda what, *a: self.rows(f"select {what} from event where {'+' if by == 'seq' else ''}sid=? and {by}>=? {'and ' + by + '<? ' if len(a) > 1 else ''}{more} order by {by}", sid, *a)   # +: by the numbers, or each part goes through the whole session
+        at = [x for x, in ask(by, start)]; cuts = sorted({*at[::500]})
+        for a, b in zip(cuts, [*cuts[1:], at[-1] + 1] if at else []): yield from ask('agent, n, seq, body', a, b)
+
     # -- everything else ---------------------------------------------------
     def rows(self, q, *a):
         with self.lock: return self.db.execute(q, a).fetchall()
@@ -284,7 +311,7 @@ class Store:
     def noted(self, sid): return self.rows('select first, last from noted where sid=? order by first', sid)
     def need(self, sid, n):
         r = self.rows('select body from need where sid=? and n=?', sid, n); return json.loads(r[0][0]) if r else None
-    def set_need(self, sid, n, d): self.late(sid) or self.rows('insert or replace into need values(?,?,?)', sid, n, json.dumps(d, ensure_ascii=False)); self.noted_at = object()
+    def set_need(self, sid, n, d): self.late(sid) or self.rows('insert or replace into need values(?,?,?)', sid, n, json.dumps(keep_keys(d, self.need(sid, n)), ensure_ascii=False)); self.noted_at = object()
     def set_note(self, sid, kind, made, upto, d): self.late(sid) or self.rows('insert or replace into note values(?,?,?,?,?)', sid, kind, made, upto, json.dumps(d, ensure_ascii=False)); self.noted_at = object()
     def note(self, sid, kind):
         r = self.rows('select made, upto, body from note where sid=? and kind=?', sid, kind); return dict(json.loads(r[0][2]), made=r[0][0], upto=r[0][1]) if r else None
@@ -304,9 +331,9 @@ class Store:
     def past(self, t):
         r = self.rows('select t, body from past where t<=? order by t desc limit 1', t) or self.rows('select t, body from past order by t limit 1')
         return (r[0][0], zlib.decompress(r[0][1]).decode()) if r else None
-    def prune(self, now, days=30):
-        """Events of sessions that nobody touched for a month are read again from the records when they are needed. Notes stay. Copies from another machine stay while their picture is here, because nothing else would bring them back."""
+    def prune(self, now, days=30, but=()):
+        """Events of sessions that nobody touched for a month are read again from the records when they are needed. Notes stay, and the sessions in `but`. Copies from another machine stay while their picture is here, because nothing else would bring them back."""
         old = [s for s, in self.rows("select sid from event where sid not in (select machine || '.' || sid from picture) group by sid having max(t)<?", now - days * 86400_000)]
-        for s in old:
+        for s in set(old) - set(but):
             for t in ('event', 'fold'): self.rows(f'delete from {t} where sid=?', s)
         return len(old)

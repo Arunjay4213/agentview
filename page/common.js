@@ -75,7 +75,7 @@ export function bringIn(pressed, opened, head = 8, box = null) {
 // Brings `el` to the form of `html` and changes only what differs, so that a field keeps its focus, its text and its place.
 export function morph(el, html) { const t = document.createElement(el.nodeName); t.innerHTML = html; keepField(el, t); kids(el, t); }
 /** Finds this field again, also when it was made anew. */
-export const fieldOf = a => { if (!a?.matches?.('input, textarea, select')) return null; const q = a.localName + ['id', 'name', 'type', 'data-draft', 'data-own', 'data-q', 'data-talk'].filter(n => a.hasAttribute(n)).map(n => `[${n}="${CSS.escape(a.getAttribute(n))}"]`).join(''); return box => box.querySelector(q); };
+export const fieldOf = a => { if (!a?.matches?.('input, textarea, select')) return null; const q = a.localName + ['id', 'name', 'type', 'data-draft', 'data-own', 'data-q', 'data-asks', 'data-talk'].filter(n => a.hasAttribute(n)).map(n => `[${n}="${CSS.escape(a.getAttribute(n))}"]`).join(''); return box => box.querySelector(q); };
 const stays = new Map();   // new element -> the old one that it is. The field with the cursor and all around it stay what they are, whatever comes or goes beside them: a new or a moved field loses the cursor, and each letter after it
 function keepField(el, t) {
   stays.clear(); const a = document.activeElement; if (a === el || !el.contains(a)) return;
@@ -123,4 +123,4 @@ export async function read(path, query, signal) {
 export const ifNothing = x => x.blocks_at ? `Claude Code blocks this by itself at ${at(x.blocks_at)}, so that the session is not held up, and it goes on without it.` : x.if_nothing || (x.blocks ? 'It stays stopped here until you answer.' : '');
 export const ago = t => { const d = now() - t; return d < 6e4 ? 'now' : `${long(d)} ago`; };
 export const basis = b => !basisWords[b] ? '' : `<span class="basis ${b}">${basisWords[b]}</span>`;
-export const clean = t => String(t ?? '').replace(/\*\*|__|`/g, '').replace(/^#+ /gm, '');
+export const clean = t => String(t ?? '').replace(/\*\*|(?<!__\w+)__(?!\w+__)|`/g, '').replace(/^#+ /gm, '');

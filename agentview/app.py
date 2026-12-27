@@ -24,7 +24,7 @@ from . import state as S
 from . import times
 from . import view
 from .codeview import CodeView, file_sig, sig_of
-from .mind import NEED_RULES, SETTLED, STOPS_NOTHING, WAITS_ELSEWHERE, about_tokens, likeness, news as is_news, standing, waits
+from .mind import NEED_RULES, SETTLED, STOPS_NOTHING, WAITS_ELSEWHERE, about_tokens, likeness, long_words, news as is_news, of_this_session, standing, waits
 from .opener import Opener, open_page
 from .redact import MARK, redact
 from .private import left_out, named_out, state_dir
@@ -70,7 +70,7 @@ class App:
         self.notify_trouble = None; self.notifier = notify.Notifier(**self.store.get('notifier') or {})
         self.read = threading.Event(); self.read.set()   # not set from the start of run() until all open sessions are read once. A press waits for it
         self.news = threading.Condition(); self.version = 0; self.body = '{}'; self.pages = 0; self.pages_left = 0
-        self.open_at = {}; self.sizes = {}; self.pruned = 0; self.answers = {}; self.projects_now = []; self.focus = ('', 0); self.wake = threading.Event(); self.stopping = False; self.works = []; self.problem = None
+        self.open_at = {}; self.sizes = {}; self.rested = 0; self.pruned = 0; self.answers = {}; self.projects_now = []; self.focus = ('', 0); self.wake = threading.Event(); self.stopping = False; self.works = []; self.problem = None
         self.failed = {}; self.looks = 0; self.unread_why = None; self.loop = None; self.names_left = 0; self.unnamed = []; self.coded = {}; self.tasked = {}; self.coding = threading.Lock(); self.sorted = (None, None)   # failed: what one part of the picture is without -> (the error, the number of the look). coded, tasked: see code_of() and task()
 
     # -- the loop ----------------------------------------------------------
@@ -78,7 +78,7 @@ class App:
         self.read.clear()
         with self.news: self.body = json.dumps(dict(works=[], reading=1)); self.version += 1; self.news.notify_all()   # the page can say at once that it reads
         while not self.stopping:
-            t = time.time()
+            t, used = time.time(), time.thread_time()
             try: self.tick(); self.problem = None
             except Exception as e:   # the last net: here nothing goes on until it is over, and the page says so. What concerns one session only is caught where the sessions are gone through
                 same = self.problem; self.problem = trouble(e, self.store.path)
@@ -86,9 +86,9 @@ class App:
                 with self.news:   # the page keeps its last picture and says what is wrong
                     self.unread_why = self.troubles(); self.body = json.dumps(dict(json.loads(self.body), problem=self.unread_why), ensure_ascii=False); self.version += 1; self.news.notify_all()
             busy = self.pages > 0 or any(w['decision']['state'] in S.ACTIVE for w in self.works)
-            took = time.time() - t
+            took = max(time.time() - t, 5 * (time.thread_time() - used))   # it rests as long as it took, and never uses more than a fifth of one core. Not five times as long as it took: on a busy computer that is mostly waiting, and the page would stay behind for a quarter of a minute
             if self.home.unread: continue   # the first reading goes on at once
-            self.wake.wait(max(1.0 if self.pages else 2.0 if busy else 4.0, took * 5)); self.wake.clear()   # never more than a fifth of one core
+            self.rested = time.time() + took; self.wake.wait(max(1.0 if self.pages else 2.0 if busy else 4.0, took)); self.wake.clear()
 
     def apart(self, without, do):
         """Runs one part of the picture. When it fails, only this part is missing, and the page says what it is `without`."""
@@ -175,7 +175,7 @@ class App:
             for i in new:
                 try: self.things.index(i); self.ahead.discard(i)
                 except Exception: traceback.print_exc()   # it stays in `ahead`, so that it is not tried again and again
-                self.wake.set()
+                if time.time() > self.rested: self.wake.set()   # what is read ahead may not take the pause away. The next look comes soon in any case
         if new: threading.Thread(target=read, daemon=True).start()
     def named(self, w):
         """May the names in the records of this session be used now? The picture does not wait for a large session whose names were never read: they are read beside it and come with a later picture. Whoever opens something waits for them."""
@@ -185,7 +185,7 @@ class App:
         self.names_left -= takes; return True
     def merged(self, w): return self.things.index(w['id']).merged if w.get('local', True) and self.named(w) else set()
     def publish(self):
-        if time.time() - self.pruned > DAY_MS / 1000: self.pruned = time.time(); self.store.prune(self.home.now())
+        if not self.home.unread and time.time() - self.pruned > DAY_MS / 1000: self.pruned = time.time(); self.store.prune(self.home.now(), but=self.home.works)   # not before all is read: of a long session that is read in parts, only its old beginning may be there yet. And not what is in memory: it is not read again
         d = self.build(); body = json.dumps(d, ensure_ascii=False, sort_keys=True)
         if d['works'] and not d['reading'] and not self.home.moment and body != self.body and not any(w['id'] in self.store.gone for w in d['works']): self.store.keep_picture(self.home.now(), body, json.dumps([[w['id'], w['decision']['state'], [n['id'] for n in w['needs']]] for w in d['works']]))
         with self.news:
@@ -481,7 +481,7 @@ class App:
         """The code of one task and the sentences about it. have: the page has this version already. part: only the files with a main piece bring their text, so that these can be drawn at once."""
         g, p, t, claims = self.code_of(q)
         if not t: raise NotThere('task')
-        d = self.task_code(g, claims, t['id']); rev = sig_of(d['files']); said = self.said(g, t, d['files']); about = dict(said, rev=rev, renewing=d['renewing'], reading=d['reading'])
+        d = self.task_code(g, claims, t['id']); rev = sig_of(d['files']); said = self.said(g, t, d['files']); about = dict(said, rev=rev, renewing=d['renewing'], reading=d['reading'], away=d['away'])
         self.describe_task(g, t, d, rev)
         if q.get('have') == rev: return about
         d = dict(d, files=[dict({k: v for k, v in f.items() if k not in ('commits', 'left_out')}, sig=file_sig(f)) for f in d['files']])   # they are for the choice of the main pieces
@@ -535,26 +535,26 @@ class App:
             if not mine or only and r.machine not in only: continue
             cut = lambda i: i[len(r.machine) + 1:] if i.startswith(r.machine + '.') else i; other = {w['id'] for w in g['works'] if w['machine'] != r.machine}; here = lambda xs: [(cut(w), a, b) for w, a, b in xs if w not in other]   # w is a session or a subagent
             q = dict(project=g['key'], task=task, sessions=[w['session'] for w in mine], claims=[dict(c, agents=[cut(a) for a in c['agents'] if a not in other], **{k: here(c[k]) for k in ('spans', 'placed', 'lost')}) for c in claims], **dict(piece=piece) if piece else {}); key = (r.machine, g['key'], task, piece and tuple(sorted(piece.items()))); old = self.far.get(key)
-            if old and time.time() - old[0] < 15: out[r.machine] = old[1]; continue
+            if old and time.time() - old[0] < 15: out[r.machine] = codeview.unpack(old[1]); continue
             try:
                 d = remote.code_of(r, **q)
                 for b in (b for x in [d, *d['files']] if task for s in x.get('steps', []) for b in s['by']): b['work'] = f"{r.machine}.{b['work']}"
-                self.far.pop(key, None); self.far[key] = (time.time(), d)
+                self.far.pop(key, None); self.far[key] = (time.time(), codeview.pack(d)); out[r.machine] = d
                 while len(self.far) > 12: self.far.pop(next(iter(self.far)))
             except remote.StillReading: reading.append(r.machine)   # the first time, all changes of a large project are read there. What was read stays there for the next question
             except (remote.NotSent, remote.LineLost, KeyError, TypeError): away.append(r.machine)
-            if key in self.far: out[r.machine] = self.far[key][1]
+            if r.machine not in out and key in self.far: out[r.machine] = codeview.unpack(self.far[key][1])
         return out, away, reading
     def task_code(self, g, claims, task):
         """The code of a task from all computers. When two of them changed files for it, the name of the other one stands before its files."""
-        was = g['key'] in self.codes.renewing; d = self.codes.task(g['key'], g['works'], claims, task); renewing = was or g['key'] in self.codes.renewing   # a renewal that ends while this is read: the page has to ask once more
-        far, away, reading = self.far_code(g, claims, task); d = {k: list(d[k]) for k in ('files', 'around', 'unseen', 'replaced', 'tops')}
+        was = g['key'] in self.codes.renewing; d = self.codes.task(g['key'], g['works'], claims, task); renewing = was or g['key'] in self.codes.renewing or self.codes.behind(g['key'], g['works'])   # a renewal that ends while this is read: the page has to ask once more
+        far, away, reading = self.far_code(g, claims, task); here = d; d = {k: list(d[k]) for k in ('files', 'around', 'unseen', 'replaced', 'tops')}
         for m, x in far.items():
             d['replaced'] += [dict(r, work=f"{m}.{r['work']}") for r in x.get('replaced', [])]
             if not x['files']: continue
             n = (lambda name: f'{m}/{name}') if d['files'] else (lambda name: name)
             d['files'] += [dict(f, name=n(f['name']), machine=m) for f in x['files']]; d['around'] += [dict(f, name=n(f['name'])) for f in x['around']]; d['unseen'] += [[n(f), names] for f, names in x['unseen']]; d['tops'] += x['tops']
-        return dict(d, outside=self.codes.task(g['key'], g['works'], claims, task)['outside'] + sum(x.get('outside', 0) for x in far.values()), away=away, reading=reading, renewing=renewing, cut=self.codes.task(g['key'], g['works'], claims, task).get('cut', False))
+        return dict(d, outside=here['outside'] + sum(x.get('outside', 0) for x in far.values()), away=away, reading=reading, renewing=renewing, cut=here.get('cut', False))
 
     def work(self, w, looked, gone):
         helpers = {h['id']: h for h in w['helpers'] + w['workers']}; board = self.store.note(w['id'], 'BOARD')
@@ -566,9 +566,9 @@ class App:
         if rests: w = dict(w, decision=dict(w['decision'], state=S.YOUR_TURN, need=None, why='It has finished and rests.'))
         done = self.merged(w)
         moments = [m for m in self.store.moments(w['id'], 80) if m['t'] > looked and is_news(m, w['decision']['state']) and m['id'] not in gone and view.merged(m['headline'], done)]
-        moments = [dict(m, behind=self.behind(w, m['src'])) for m in moments]
+        moments = [dict(m, behind=self.behind(w, m['src'], m['t'])) for m in moments]
         for x in needs:
-            if x['kind'] == 'READY': x['behind'] = self.behind(w, x.get('src') or [])
+            if x['kind'] == 'READY': x['behind'] = self.behind(w, x.get('src') or [], x['since'])
         links = self.links(w, [board or {}, needs, moments])
         for x in needs:   # a folder is often named without its last "/"
             for o in x.get('open') or []:
@@ -579,11 +579,13 @@ class App:
                     team={k: v for k, v in self.team(helpers, [h['id'] for h in helpers.values() if not h['parent']]).items() if k != 'ids'}, files=len(w['files']), board=board, needs=[x for x in needs if x['kind'] != 'READY'], ready=[x for x in needs if x['kind'] == 'READY'], moments=moments, links=links)
 
     # What stands behind a sentence, as far as the records show it. The words for these are in mattered.js
-    def behind(self, w, src):
-        """The strongest of the records that the sentence names. A failed test counts only when nothing worked after it: often it is what was wrong before."""
+    def behind(self, w, src, said=0):
+        """The strongest of the records that the sentence names. After a change or a failed test that it names, the last test run before it was said counts too. A failed test counts only when nothing worked after it: often it is what was wrong before. said: when that was."""
         es = [e for x in src if 'n' in x and (e := self.store.event(w['id'], x.get('agent') or '', x['n']))]; calls = [e for e in es if e['k'] == R.CALL]
         checks = [e for e in calls if e.get('check') and e['status'] in (R.OK, R.FAILED)]
         runs = [e for e in calls if e['status'] == R.OK and not e.get('questions')]; last = max(checks, key=lambda e: (e['check'] == 'TEST', e['t']), default=None)
+        old = [e['t'] for e in calls if 'add' in e or e['status'] == R.FAILED and e.get('check') == 'TEST']; end = max([said, *(e['t'] for e in es)])
+        if old and not (last and last['status'] == R.OK) and (later := [e for e in self.tests_of(w) if max(old) < e['t'] <= end]): return self.check_said(max(later, key=lambda e: e['t']))
         if last and (last['status'] == R.OK or not any(e['t'] > last['t'] and 'add' not in e for e in runs)): return self.check_said(last)
         return dict(kind='COMMAND' if runs else 'REPORT' if any(e['k'] == R.NOTE for e in es) else 'WORDS')
     def check_said(self, e):
@@ -672,11 +674,12 @@ class App:
         if closed(w): return self.left_ready(w, gone), False   # a question of a closed session blocks nothing. It is at most an open end, see open_end()
         k = need_key(w, board); d = w['decision']; note = self.store.need(w['id'], k) if k else None; out = []
         c = w['asking']
-        for i, x in enumerate(note['needs'] if note else []): x = dict(x, id=f"{w['id']}:{k}:{i}", n=k); x['place'] = self.place(w, x, note); out.append(x)
+        for i, x in enumerate(note['needs'] if note else []): x = dict(x, id=f"{w['id']}:{k}:{x.get('key', i)}", n=k); x['place'] = self.place(w, x, note); out.append(x)
         ready = [x for x in out if x['kind'] == 'READY' and x['place'] == OPEN][:1]; rest = [x for x in out if x['kind'] != 'READY']; quiet = d['need'] == S.ASKED_IN_TEXT or d['state'] in (S.YOUR_TURN, S.YOU_STOPPED, S.WORKING_IN_BACKGROUND)   # quiet: its main agent does nothing now
         out = sorted((x for x in rest if x['place'] in (OPEN, PUT_AWAY)), key=lambda x: x['place'] != OPEN)   # the session waits for these answers, also when the owner gave one elsewhere
         rests = d['need'] == S.ASKED_IN_TEXT and bool(note and note['needs']) and not out; later = [x for x in rest if quiet and x['place'] == CAN_WAIT and not ready]   # nothing waits for them. With a result the question stands on its card
         if quiet and ready: ready[0]['offer'] = self.offer(w, note)
+        for x in ready: x['why'] = of_this_session(x['why'])
         if rests: pass
         elif d['state'] == S.NEEDS_YOU:
             q = (c.get('questions') or [None])[0] if c else None; other = c and c['tool'] == 'AskUserQuestion' and not q; theirs = [o['leads_to'] for o in out[0]['options']] if out else []
@@ -694,17 +697,22 @@ class App:
         if not c and d['need'] in (None, S.ASKED_IN_TEXT):
             for x in out:
                 if 'place' not in x and not x.get('error'): x['n'] = k; x['place'] = self.place(w, x, None)   # it stands only in the records, because the notes do not know it
-                if x.get('place') == PUT_AWAY and x['decided']['by'] == 'OWNER' and not x['decided']['said'].endswith('…') and MARK not in x['decided']['said']: x['options'] = [dict(label=x['decided']['said'], leads_to=f'Your own words from "{self.name_of(x["decided"]["work"])}".')] + x['options']   # cut or masked words of the owner are shown and not sent
+                if x.get('place') == PUT_AWAY and x['decided']['by'] == 'OWNER' and not x['decided']['said'].endswith('…') and MARK not in x['decided']['said'] and all(o['label'] != x['decided']['said'] for o in x['options']): x['options'] = [dict(label=x['decided']['said'], leads_to=f'Your own words from "{self.name_of(x["decided"]["work"])}".')] + x['options']   # cut or masked words of the owner are shown and not sent
         out += ready; boss = next((x for x in self.works if x['id'] == w.get('led_by') and not closed(x)), None)
         if boss:   # its questions and results go to the session that leads it. Only when that one does not react for ten minutes, the owner hears of it
             on = self.passed_on(boss, w); out = [x for x in out if x.get('blocks') and (on or self.home.now() - d['since'] > 600_000)]; b = kin.name(boss, self.store.note(boss['id'], 'BOARD'))
             for x in out: x['why'] = (f'{b} leads this session and leaves the answer to you. ' if on else f'{b} leads this session and has not answered for {(self.home.now() - d["since"]) // 60_000} minutes. ') + x['why']
         for x in out: x.update(since=d['since'] if x.get('blocks') or x.get('error') else (w['last_say'] or {}).get('t') or w['last'], work=w['id'], n=c['n'] if c and x.get('blocks') else k)
-        for x in out: x['first'] = min(x['since'], self.thinker.first_asked(w, x['title'])) if self.thinker and x['kind'] != 'READY' else x['since']   # `since` tells one question from the next, `first` is for the owner
+        for x in out: x['first'] = min(x['since'], self.thinker.first_asked(w, x['title'])) if self.thinker and x['kind'] != 'READY' else self.first_told(w, x) if x['kind'] == 'READY' else x['since']   # `since` tells one question from the next, `first` is for the owner
         back = self.store.get('brought back') or []
         for x in out: x['put'] = x.pop('place', OPEN) == PUT_AWAY and x['id'] not in back or x['id'] in gone   # put away with "Not now", or decided in another session. A question stays in the picture, so that it can come back. A result that was seen is gone
         return [x for x in out if (x['kind'] != 'READY' or not x['put']) and (x.get('blocks') or not about_tokens(x['title']))], rests
 
+    def first_told(self, w, x):
+        """When this result was reported first. The last message can repeat it: then an older one of its sources says as much of it, and no file was changed after that."""
+        words = long_words(x['title']); said = lambda y: len(words & long_words((self.store.event(w['id'], '', y['n']) or {}).get('text') or ''))
+        old = sorted((y for y in x['src'] if y.get('k') == R.SAY and not y.get('agent') and y['t'] < x['since']), key=lambda y: y['t']); last = said(w['last_say']) if old else 0
+        return next((y['t'] for y in old if last and said(y) >= last and not any('add' in e for e in self.store.events(w['id'], agent='', kinds=(R.CALL,), after=y['n']))), x['since'])
     def offer(self, w, note):
         """The question of a message about finished work, such as "Shall I add a list?". It stands on the card of the result. One that is settled, or stands at another session, does not."""
         rest = [x for x in note['needs'] if x['kind'] != 'READY']; free = [x['title'] for x in rest if standing(x) == STOPS_NOTHING]
@@ -712,7 +720,7 @@ class App:
     def place(self, w, x, note):
         """Where a question of this session stands. What its own note gives to another session, which asks it or was answered, is not here. What the owner decided elsewhere is put away and not lost. Everything else stays, with `doubt` when it may be the question of another one, also after that one was answered: two sessions can ask alike, and the answer to one is none to the other."""
         st = standing(x)
-        if x['kind'] == 'READY' or not x.get('told', True): return NOT_HERE if st == SETTLED or x['kind'] != 'READY' else OPEN   # what went into something newer is not offered any more. A question that its own messages do not speak of is none
+        if x['kind'] == 'READY' or not x.get('told', True): return NOT_HERE if st in (SETTLED, WAITS_ELSEWHERE) or x['kind'] != 'READY' or view.IDLE.search(x['title']) or w['decision']['state'] == S.WORKING and (w['turn'] or 0) < (w['last_say'] or {}).get('t', 0) else OPEN   # what went into something newer is not offered any more. Neither is "nothing waits for you", nor a report in the middle of the work. A question that its own messages do not speak of is none
         if st == SETTLED and not x.get('decided'): return NOT_HERE
         of = {} if w['asking'] else self.thinker.others(w, x, note, not note or sum(map(waits, note['needs'])) < 2) if self.thinker else {i: None for i in (x.get('session') if st == WAITS_ELSEWHERE else x.get('perhaps'),) if i}
         now = {i: self.stands(w, i, at) for i, at in of.items()}
@@ -744,6 +752,11 @@ class App:
         x = max((x for x in (note or {}).get('needs', []) if x['kind'] != 'READY'), key=lambda x: (likeness(title, x['title']), standing(x) != WAITS_ELSEWHERE), default=None)
         if not x or standing(x) != WAITS_ELSEWHERE or likeness(title, x['title']) <= .5 or self.stands(w, x.get('session'), asked_at(note, x.get('session'))) != ASKS: return None
         v = f'"{self.name_of(x["session"])}"'; return f'This question belongs to another session, {v}. Open the question of {v} and answer it there. To write to this session anyway, use its message box.'
+    def not_chosen(self, sid, chosen):
+        """Why a choice must not be sent, or None. chosen: [{question, options: all that were offered, chosen: the ones that the owner took}], in words. The same words still have to stand on one card of this session, in any order."""
+        w = self.find(sid); asked = lambda x: [(q['question'], {o.get('label', '') for o in q['options']}) for q in x.get('questions') or [dict(question=d['title'], options=[dict(label=o) for o in d['options']]) for d in x.get('decisions') or []] or [dict(question=x['title'], options=x['options'])]]
+        cards = [asked(x) for x in self.needs(w, set(), self.store.note(w['id'], 'BOARD')) if x['kind'] != 'READY']; same = lambda q: (str(q['question']), {str(o) for o in q['options']})
+        return None if any(all(same(q) in card and {str(o) for o in q['chosen']} <= same(q)[1] for q in chosen) for card in cards) else 'What it asks has changed since you chose. Read it again, and choose again.'
     def passed_on(self, boss, w):
         """Has the session that leads this one told the owner about its question?"""
         note = self.store.need(boss['id'], k) if (k := need_key(boss, self.store.note(boss['id'], 'BOARD'))) else None; return any(standing(x) == WAITS_ELSEWHERE and x.get('session') == w['id'] for x in (note or {}).get('needs', []))
@@ -751,7 +764,7 @@ class App:
         """What was ready when a session was closed stays until the owner has seen it."""
         say, note = w['last_say'], w['last_say'] and self.store.need(w['id'], w['last_say']['n'])
         if not note or not own(w) or w.get('led_by') or say['t'] <= self.looked() or w['last_ask'] and w['last_ask']['t'] > say['t']: return []
-        return [dict(x, id=f"{w['id']}:{say['n']}:{i}", since=say['t'], work=w['id'], n=say['n'], offer=self.offer(w, note)) for i, x in enumerate(note['needs']) if x['kind'] == 'READY' and standing(x) != SETTLED and f"{w['id']}:{say['n']}:{i}" not in gone][:1]
+        return [x for x in (dict(x, id=f"{w['id']}:{say['n']}:{x.get('key', i)}", since=say['t'], work=w['id'], n=say['n'], offer=self.offer(w, note)) for i, x in enumerate(note['needs']) if x['kind'] == 'READY' and standing(x) != SETTLED) if x['id'] not in gone][:1]
 
     def open_end(self, w):
         """The question with which a closed session ended, unless the owner wrote something in this project later."""
@@ -870,7 +883,7 @@ class App:
     def diff(self, q):
         w, n, agent = self.find(q['id']), int(q['n']), q.get('agent', '')
         d = deep.diff(self.home, self.store, w['id'], n, agent) if w['local'] else self.ask_other(w, '/diff', n=n, agent=agent)
-        return d or dict(lines=[], why='The records do not hold this change any more.' if w['local'] or w['reach'] == remote.HERE else f"{w['machine']} does not answer now, so this change cannot be read.")
+        return d or dict(lines=[], why='The records do not hold this change any more.' if w['local'] or w['reach'] == remote.HERE else f'{remote.away(w)}, so this change cannot be read.')
     def commit(self, q):
         """A commit that a text names, and what the records say around it."""
         w = self.find(q['id']); c = self.things.commit(w, q['name']); links = self.links(w, [c['title'], c['text']]) if c else {}

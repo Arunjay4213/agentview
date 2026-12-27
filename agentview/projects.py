@@ -63,14 +63,14 @@ def group(works):
 def own_changes(store, w, limit=110):
     """The changes that the main agent of a session made itself, in groups: [dict(first, last, titles, files)]. A new request, a pause of six minutes, other files or six changes begin a new group. Files outside of the projects, such as scratch files, do not count."""
     from . import records as R
-    from .code import CODE, WRITES
+    from .code import WRITES
     out, asked, after, said = [], 0, '', ''
     for e in store.events(w['id'], agent='', kinds=(R.CALL, R.ASK, R.SAY)):
         if e['k'] == R.SAY: said = e['text']; continue
         if e['k'] == R.ASK: asked += e.get('via') != 'AUTO'; m = re.search(r'<summary>(.*?)</summary>', e['text'], re.S); after, said = m[1] if m else e['text'], ''; continue
-        if e.get('status') in (R.REJECTED, R.BLOCKED) or not ('add' in e or e.get('tool') == 'Bash' and WRITES.search(e.get('detail') or '')): continue
+        if e.get('status') in (R.REJECTED, R.BLOCKED) or not ('add' in e or e.get('tool') == 'Bash' and (e['writes'] if 'writes' in e else WRITES.search(e.get('detail') or ''))): continue
         at = next((m[1] for m in [re.match(r'cd (\S+?)/?(?: |;|&|$)', e.get('detail') or '')] if m), e.get('cwd') or w['folder'] or '')
-        files = [place(e['file'], w['folder'], '')] if e.get('file') else [place(f, w['folder'], at) for f in re.findall(r'[\w@+./-]+\.\w+', re.sub(r'(?:\$\w+|\$\{\w+\}|(?<![\w.])/tmp)/[\w@+./-]*', ' ', e['detail'])) if CODE.search(f)]
+        files = [place(e['file'], w['folder'], '')] if e.get('file') else [place(f, w['folder'], at) for f in (e['writes'] if 'writes' in e else R.code_named(e['detail']))]
         if not files: continue
         g = out[-1] if out else None
         if not g or g['asked'] != asked or e['t'] - g['last'] > 360_000 or g['n'] >= 6 or not set(files) <= set(g['files']): g = dict(asked=asked, first=e['t'], last=e['t'], n=0, titles=[], files=[], after=after); out.append(g)
@@ -149,7 +149,7 @@ def items(store, works, name, clock, short, limit=24, told=''):
         for j, t in enumerate(b['threads'] if b else []):
             k = f's{i + 1}p{j + 1}'; ids[k] = dict(work=w['id'], thread=t['name'], helpers=t['helpers']); out.append(f"[{k}] part \"{t['name']}\", {t['status']}: {t['you_get']}. So far: {t['settled']['text'] or '-'} Now: {t['now']['text']}")
         flows = {f['id']: f for f in w['workflows']}; alone = [h for h in w['helpers'] if not h['parent'] and h.get('run') not in flows]; mine = {f: [h for h in w['helpers'] if h.get('run') == f and not h['parent']] for f in flows}
-        units = sorted([(f['start'] or 0, f"group \"{f['title']}\" of {len(mine[i2])} helpers ({'; '.join(short(h['title'], 40) for h in mine[i2][:8])})", f['state'], [h['id'] for h in mine[i2]], '') for i2, f in flows.items() if mine[i2]] + [(h['start'], f"\"{h['title']}\"", h['state'], [h['id']], h.get('said') or '') for h in alone] + [(h['start'], f"\"{h['title']}\" of the group \"{flows[f]['title']}\"", h['state'], [h['id']], '') for f, hs in mine.items() if 1 < len(hs) <= 24 for h in hs], key=lambda u: u[0])
+        units = sorted([(f['start'] or 0, f"group \"{f['title']}\" of {len(mine[i2])} helpers ({'; '.join(short(h['title'], 40) for h in mine[i2][:8])})", f['state'], [h['id'] for h in mine[i2]], '') for i2, f in flows.items() if mine[i2]] + [(h['start'], f"\"{h['title']}\"", h['state'], [h['id']], h.get('said') or '') for h in alone] + [(h['start'], f"\"{h['title']}\" of the group \"{flows[f]['title']}\"", h['state'], [h['id']], h.get('said') or '') for f, hs in mine.items() if 1 < len(hs) <= 24 for h in hs], key=lambda u: u[0])
         for j, (t, what, state, who, said) in enumerate(units[-110:]): k = f's{i + 1}h{j + 1}'; ids[k] = dict(work=w['id'], helpers=who); out.append(f"[{k}] {clock(t)} helper {what}: {state}. {short(said, 160) if len(units) < 40 or j >= min(len(units), 110) - 30 else ''}")
         for j, g in enumerate(own_changes(store, w)): k = f's{i + 1}c{j + 1}'; ids[k] = kept(w, g); out.append(f"[{k}] {clock(g['first'])} {'' if g.get('agent') else 'it changed '}{', '.join(g['files'][:7])}: {'; '.join(short(t, 260 if g.get('agent') else 70) for t in dict.fromkeys(g['titles'][:1] + g['titles'][-2:]))}")
         say = (w['last_say'] or {}).get('text')
@@ -206,13 +206,22 @@ def keep_ids(new, ids, old, made=0):
         elif k not in by and (was[k] or k in helped): new['tasks'].append(dict(o, items=was[k], steps=[dict(s, helpers=[h for x in s['helpers'] if (h := here(x))]) for s in o['steps']]))
     named = {i for t in new['tasks'] for i in t['items']}   # a request that the model left out this time stays where it was: it says since when the task was asked for
     for k, l in was.items(): t = next((t for t in new['tasks'] if t['id'] == moved.get(k, k)), None); t and t['items'].extend(i for i in l if 'ask' in ids[i] and i not in named)
+    told = {same(r) for r in old['ids'].values()}
     # a task keeps its name while more than half of what the owner asked for in it is the same, and its steps while nothing new was asked for
     for t in new['tasks']:
-        o = before.get(t['id'])
+        o = before.get(t['id']); asked = asks(t)
+        if not o and asked and not any(same(ids[i]) in told for i in asked): t['steps'] = [ended(s, None, made) for s in t['steps']]   # asked for and finished between two lists
         if not o or not o['name']: continue
-        asked = asks(t); new_ = asked - set(was[t['id']])
+        new_ = asked - set(was[t['id']])
         if not new_ or 2 * len(new_) < len(asked): t['name'] = o['name']
         if not new_: t['steps'] = keep_steps(t['steps'], [dict(s, helpers=[h for x in s['helpers'] if (h := here(x))]) for s in o['steps']], ids, made=made)
+        else: t['steps'] = [next((ended(n, s, made) for s in o['steps'] if same_step(n['name'], s['name'])), n) for n in t['steps']]   # the list of a new request begins anew. What was finished before stays finished since then
+    # a finished task opens again when something new stands in it: a request, a subagent or a change. Other words of the small model are nothing new
+    parts = lambda rs: {x for r in rs for x in [*[(r['work'], k, r[k][0] if k == 'changes' else r[k]) for k in ('ask', 'changes') if k in r], *[(r['work'], 'who', h) for h in r.get('helpers', [])]]}; had = parts(old['ids'].values())
+    for t in new['tasks']:
+        o = before.get(t['id'])
+        if not o or o['state'] != 'DONE' or t['state'] == 'DONE' and all(s['state'] in ENDED for s in t['steps']) or parts(ids[i] for i in [*t['items'], *(h for s in t['steps'] for h in s['helpers'])] if i in ids) - had: continue
+        t.update(state='DONE', outcome=o['outcome'], needs=o['needs'], steps=[dict(s, helpers=[h for x in s['helpers'] if (h := here(x))]) for s in o['steps']])
     for a, b in (old.get('moved') or {}).items(): moved.setdefault(a, moved.get(b, b))
     moved = {a: b for a, b in moved.items() if a not in {t['id'] for t in new['tasks']}}   # it is there again
     stay(new, ids, homes_of(old, old['ids']), moved)
@@ -237,6 +246,9 @@ def begun_again(helpers):
         if k in last and h['state'] != 'FINISHED': out[h['id']] = last[k]
         else: last[k] = h['id']
     return out
+def settled(old, note):
+    """The subagents that stand in the same task as in the last list. One whose task was taken over by another one is not settled: did it work for that one too?"""
+    return {a for a, ts in ((old or {}).get('homes') or {}).items() if set(ts) & set((note.get('homes') or {}).get(a, []))}
 def timely(note, starts, again={}, settled=()):
     """A subagent of a session that has nothing to do with a task, or that began before the owner asked for it, did not work for it, whatever the words say. Then nobody knows its task, until it is sorted by its order. starts: {subagent: when it began}. settled: those that got their task before. They stay there, also when the model names other requests this time."""
     ids = note['ids']; by = {t['id']: t for t in note['tasks']}; lead = {a: r['work'] for r in ids.values() for a in r.get('helpers', [])}
@@ -289,16 +301,19 @@ ENDED = ('DONE', 'DROPPED')
 def same_step(a, b):
     """Do two names tell of the same step in slightly other words? With other numbers, such as round 2 and round 3, never."""
     (x, n), (y, m) = [({re.sub(r'(?:e|e?s|ed|ing)$', '', w) for w in re.findall(r'[a-z]{4,}', t.lower())}, set(re.findall(r'\d+', t))) for t in (a, b)]; return a.lower() == b.lower() or not (n and m and n != m) and len(x & y) >= .6 * len(x | y) > 0
+def ended(new, old, made):
+    """The step with `seen`: the time of the list in which it was finished for the first time. old: the same step in the list before, or None when it was not there."""
+    seen = (old or {}).get('seen') or (made if new['state'] in ENDED and (not old or old['state'] not in ENDED) else 0); return dict(new, seen=seen) if seen else new
 def keep_steps(new, old, ids, most=7, made=0):
-    """A step that was shown changes its state and its result. One that ended never goes away. New steps come after the ones that were there. seen: the time of the list in which it was finished for the first time, when an older list had it as open."""
+    """A step that was shown changes its state and its result. One that ended never goes away. New steps come after the ones that were there. seen: see ended()."""
     who = lambda s: {h for i in s['helpers'] for h in ids.get(i, {}).get('helpers', [])}; left, out = list(new), []
     for s in old:
         if any(same_step(o['name'], s['name']) for o in out): continue   # it stood there twice
         n = next((x for x in left if x['name'].lower() == s['name'].lower()), None) or max((x for x in left if len(who(x) & who(s)) * 2 > len(who(s)) > 0), key=lambda x: len(who(x) & who(s)), default=None) or next((x for x in left if same_step(x['name'], s['name'])), None)
-        if n: left.remove(n); seen = s.get('seen') or (made if n['state'] in ENDED and s['state'] not in ENDED else 0); out.append(dict(n, name=s['name'], helpers=list(dict.fromkeys(s['helpers'] + n['helpers'])), **dict(seen=seen) if seen else {}))
+        if n: left.remove(n); out.append(ended(dict(n, name=s['name'], helpers=list(dict.fromkeys(s['helpers'] + n['helpers']))), s, made))
         elif s['state'] in ENDED: out.append(s)
     had = set().union(*map(who, out)) if out else set(); open_ = any(s['state'] not in ENDED for s in old if not any(o['name'] == s['name'] for o in out))
-    out += [n for n in left if (n['state'] not in ENDED or who(n) - had or open_ or not old) and not any(same_step(n['name'], o['name']) for o in out)]   # an ended step without anything new in it is an old one in other words
+    out += [ended(n, None, made if old else 0) for n in left if (n['state'] not in ENDED or who(n) - had or open_ or not old) and not any(same_step(n['name'], o['name']) for o in out)]   # an ended step without anything new in it is an old one in other words
     out = [s for s in out if s['state'] != 'LATER'] + [s for s in out if s['state'] == 'LATER']
     while len(out) > most: out.remove(next((s for s in out if s['state'] in ENDED and not s['helpers']), None) or next((s for s in out if s['state'] in ENDED), out[0]))
     return out

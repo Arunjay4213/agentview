@@ -85,6 +85,12 @@ def once(steps, agents):
         ids = below(agents, twin['agents'] + s['agents']); twin.update(step(twin['title'], s['out'] or twin['out'], 'DONE', ids, agents, False, twin['by']), seen=twin.get('seen') or s.get('seen')); twin['end'] = twin['end'] or s['end']
     return out
 
+def in_time(steps):
+    """The oldest first. A step whose beginning is not known stays behind the one before it, and what comes later stays last."""
+    at, last = {}, 0
+    for s in steps: last = at[id(s)] = s['start'] or last
+    return sorted(steps, key=lambda s: (s['st'] == 'NEXT', at[id(s)]))
+
 def family(a):
     """The word before the colon: 'audit' of 'audit:look'. Agents with the same one were started for the same thing."""
     m = re.match(r'([\w-]+):\S', a['name']); return m and m[1].lower()
@@ -98,7 +104,7 @@ def from_note(note, works, agents):
         for s in t['steps']:
             hs = [note['ids'][i] for i in s['helpers'] if i in note['ids']]; ids = [i for i in below(agents, [h for r in hs for h in r.get('helpers', []) if (len(r['helpers']) == 1 or h not in alone) and t['id'] in homes.get(h, [t['id']])]) if i not in taken]; taken |= set(ids); sids += [r['work'] for r in hs if r['work'] in by]
             steps.append(dict(step(s['name'], s['result'], STEP[s['state']], ids, agents, working, by=max(sids, key=sids.count) if sids else None, rest=rest), seen=s.get('seen')))
-        steps = once(steps, agents); touched = {i: max((r.get('t') or 0 for r in refs if r['work'] == i), default=0) for i in sids}
+        steps = in_time(once(steps, agents)); touched = {i: max((r.get('t') or 0 for r in refs if r['work'] == i), default=0) for i in sids}
         out.append(dict(id=t['id'], title=t['name'], edits=any('changes' in r for r in refs), out=t['outcome'], said=t['state'], touched=touched, needs=t['needs'], steps=steps, others=[], asked=max((r['t'] for r in refs if 'ask' in r), default=0), works=list(dict.fromkeys(sids)), share={i: sids.count(i) / len(sids) for i in sids}, last=max([times[-1] if times else 0] + [s['end'] or 0 for s in steps])))
     for t in out:   # agents that belong to the task, and of which no step speaks
         t['others'] = [i for i in below(agents, [a for a, ts in homes.items() if t['id'] in ts]) if i not in taken]; taken |= set(t['others'])
@@ -128,6 +134,7 @@ def from_boards(works, agents, name):
         out.append(dict(id='s' + w['id'][:w['id'].rfind('.') + 9], title=name(w), out=(b or {}).get('headline') or first((w['last_say'] or {}).get('text')), said='WORKING' if going or away else 'DONE' if done and steps[0]['st'] != 'NEXT' else 'STOPPED', needs='', touched={w['id']: w['last']}, steps=steps, works=[w['id']], last=w['last']))
     return out
 
+STRANGE = 5   # so many records in a row that this version cannot read are no accident
 AWAY_MS = 600_000
 ASKS = re.compile(r"\b(?:needs?|waits?|waiting) (?:for |on )?(?:you\b|your\b|the owner\b|an? (?:permission|approval|answer)\b|permission\b|approval\b)|\b(?:is|are|it's) (?:for you|yours|up to you)\b(?: to \w+)?|\byour (?:decision|call|yes or no|go-ahead|go or no-go)\b|\byou (?:still )?(?:have to |need to |must |can )?decide\b|\b(?:open|pending|left|up) (?:for|to|with) you\b|\b(?:for|on|to) you to (?:decide|choose|pick|approve|answer|confirm|allow)\b|\b(?:decision|choice)\b[^.;!?]*\b(?:is|are|stays?|remains?) (?:still )?(?:open|pending|yours)\b|\b(?:until|once|when|after) (?:you|the owner) (?:answers?|decides?|says?|repl(?:y|ies)|chooses?|approves?)\b|\b(?:after|with|without) your (?:answer|yes|approval|reply)\b", re.I)
 def without(text, wrong):
@@ -153,6 +160,19 @@ NOT_IN = re.compile(r"\b(?:not (?:yet |been )*merged|unmerged|(?:is|are|still|st
 def merged(text, done):
     """done: the pull requests that the records show as merged. A sentence that still calls one of them open is left out."""
     return ' '.join(s for s in re.split(r'(?<=[.!?])\s+', text) if not (NOT_IN.search(s) and done & set(re.findall(r'#\d+', s)))) if text and done and NOT_IN.search(text) else text
+WHO, MANY = r"(?:sub-?agents|agents|helpers|testers|auditors|checkers|reviewers|readers)\b", r"(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+)"
+PART = re.compile(rf"\b(?:one|{MANY}) of (?:the |its |their )?{MANY} (?:[\w-]+ )?{WHO}", re.I)
+COUNT = re.compile(rf"(^|[.!?:;,]\s+|\b(?:by|the|all|and|with)\s+)(?:all )?{MANY} (?=(?:[\w-]+ )?{WHO})", re.I)
+def counted(text):
+    """How many subagents there are is counted by the page. The small model counts wrong, and its number is soon old. How far a group is goes as a whole sentence, any other number goes alone."""
+    if not text: return text
+    text = ' '.join(s for s in re.split(r'(?<=[.!?])\s+', text) if not PART.search(s))
+    return re.sub(r'(?:^|(?<=[.!?] ))[a-z](?=[a-z-]* )', lambda m: m[0].upper(), COUNT.sub(r'\1', text)) if COUNT.search(text) else text
+SHIPPED = re.compile(r"^(?:ship|release|publish|install|merge)\b|(?<!not )(?<!n't )(?<!not yet )(?<!n't yet )(?<!never )\b(?:shipped|released|installed|published|merged)\b", re.I)
+MOMENT = re.compile(r"\bin (?:a|its own|their own|(?:a )?separate) cop(?:y|ies)\b(?! of\b)|\bready to (?:be )?merged?\b|\bnot (?:yet )?(?:been )?(?:shipped|released|installed|published|merged)\b|\bnot yet confirmed\b", re.I)
+def overtaken(text):
+    """Finished work was "ready to merge" for a moment only. When other work of the project was shipped after it, nobody knows whether that is still so, and the sentence is left out."""
+    return ' '.join(s for s in re.split(r'(?<=[.!?])\s+', text) if not MOMENT.search(s)) if text and MOMENT.search(text) else text
 def up(w, now):
     """Can the session still be open? A computer that is off has no open sessions. A short break of the line changes nothing."""
     return w.get('reach', 'HERE') == 'HERE' or now - (w.get('seen') or 0) < AWAY_MS
@@ -215,22 +235,24 @@ def project(g, note, shown, name, now, looked, closed={}):
         if t['said'] == 'DONE' or t['id'] in shut: continue
         halted.add(t['id']); s = next((s for s in reversed(t['steps']) if s['st'] == 'PAUSED'), None)
         if s: s.update(st='HALTED', end=d['since'])
-    of = {w['id']: w for w in works}; say = {w['id']: (shown.get(w['id']) or w)['decision']['state'] for w in works}; placed = {i for t in tasks for i in [*t.get('others', []), *(i for s in t['steps'] for i in s['agents'])]}
+    of = {w['id']: w for w in works}; say = {w['id']: (shown.get(w['id']) or w)['decision']['state'] for w in works}
     for t in tasks:   # the first session of a folder was replaced by a newer one, which went on with the same order. Nobody will work on what the old one left
         if t['said'] != 'DONE' and t['works'] and all(of[i].get('replaced_by') for i in t['works']) and not any(n['task'] == t['id'] for n in needs): t.update(said='DONE', out='A newer session took over this work.')
     for t in tasks:
         sts = [s['st'] for s in t['steps']]; asks = any(n['task'] == t['id'] and not n['ready'] and not n['put'] for n in needs)   # the same order as for the tile of a project, see stateOf in state.js: one state, one word
-        t['state'] = 'NEEDS' if 'NEEDS' in sts else 'LIMIT' if 'LIMIT' in sts else 'WORKING' if 'NOW' in sts else 'HALTED' if t['id'] in halted or 'HALTED' in sts and t['said'] != 'DONE' and any(say[i] == S.YOU_STOPPED for i in t['works']) else 'ASKS' if asks else 'WAITING' if 'WAIT' in sts else 'STILL' if 'STILL' in sts else 'AWAY' if 'AWAY' in sts else 'DONE' if t['said'] == 'DONE' or sts and all(x in ('DONE', 'LOST') for x in sts) else 'WAITING' if t['said'] == 'WAITING' and any(w['alive'] for w in works if w['id'] in t['works']) else 'PAUSED'
+        t['state'] = 'NEEDS' if 'NEEDS' in sts else 'LIMIT' if 'LIMIT' in sts else 'WORKING' if 'NOW' in sts else 'HALTED' if t['id'] in halted or 'HALTED' in sts and t['said'] != 'DONE' and any(say[i] == S.YOU_STOPPED for i in t['works']) else 'ASKS' if asks else 'WAITING' if 'WAIT' in sts else 'STILL' if 'STILL' in sts else 'AWAY' if 'AWAY' in sts else 'DONE' if t['said'] == 'DONE' or sts and all(x in ('DONE', 'LOST') for x in sts) else 'WAITING' if t['said'] == 'WAITING' and any(say[i] in S.ACTIVE for i in t['works']) else 'PAUSED'   # nothing goes on by itself in a session that rests
         if t['id'] in shut:
             t['state'], t['closed'] = 'DONE', shut[t['id']]
             for s in t['steps']: s['st'] = 'WAIT' if s['st'] == 'NEEDS' else s['st']   # the owner put the question away, so nothing calls for them. Its session still waits
         t['agents'] = [i for s in t['steps'] for i in s['agents']] + t.setdefault('others', [])
-        # The session did a step itself: known when its sessions never had a subagent, or while it works and all its running subagents stand elsewhere
-        theirs = [a for a in agents.values() if a['lead'] in t['works']]; loose = any(a['st'] in GOING and a['id'] not in placed for a in theirs)
-        for s in t['steps']: s['itself'] = not s['agents'] and s['st'] != 'NEXT' and bool(t['works']) and (not theirs or s['st'] == 'NOW' and not loose and not t['others'] and any(say[i] == S.WORKING for i in t['works']))
+        theirs = any(a['lead'] in t['works'] for a in agents.values())   # the session did a step itself: known only when its sessions never had a subagent
+        for s in t['steps']: s['itself'] = not s['agents'] and s['st'] != 'NEXT' and bool(t['works']) and not theirs
         for a, b in zip(t['steps'], t['steps'][1:]): b['beside'] = beside(a, b, now)
+    shipped = max((t['last'] for t in tasks if t['state'] == 'DONE' and SHIPPED.search(f"{t['title']}. {t['out']}")), default=0)
     for t in tasks:
-        for x in (t, *t['steps']): x['out'] = seen(x['out'])
+        for x in (t, *t['steps']):
+            x['out'] = counted(seen(x['out']))
+            if t['last'] < shipped and 'DONE' in (t['state'], x.get('st')): x['out'] = overtaken(x['out'])
     calm = lambda task=None: bool(alive) and not any(not n['ready'] and not n['put'] and (task is None or n['task'] in (task, None)) for n in needs)
     for t in tasks:
         if calm(t['id']):
@@ -240,10 +262,10 @@ def project(g, note, shown, name, now, looked, closed={}):
     for t in tasks:   # rev: changes when something happened in this task, and not in another one of the project. The page reads what belongs to the task again only then
         t['rev'] = f"{max([agents[i]['last'] or 0 for i in t['agents'] if i in agents] + [w.get('own_last') or w['last'] for w in works if w['id'] in t['works'] and (t['state'] != 'DONE' or sum(w['id'] in x['works'] for x in tasks) == 1)], default=0)}:{len(t['agents'])}:{(note or {}).get('made', 0)}"
     for t in tasks: t['old'] = t['state'] == 'DONE' and now - max(t['last'], t.get('closed', 0)) > 2 * DAY and t['id'] not in recent; del t['said'], t['needs'], t['touched']
-    leads = {w['id']: dict(name=(shown.get(w['id']) or {}).get('name') or name(w), folder=w['folder'], machine=w['machine'], alive=w['alive'], state='AWAY' if w['alive'] and w.get('reach', 'HERE') != 'HERE' else LEAD[d['state']], why=d['why'], start=w['start'], last=w['last'], since=d['since']) for w in works for d in [(shown.get(w['id']) or w)['decision']]}
+    leads = {w['id']: dict(name=(shown.get(w['id']) or {}).get('name') or name(w), folder=w['folder'], machine=w['machine'], alive=w['alive'], state='AWAY' if w['alive'] and w.get('reach', 'HERE') != 'HERE' else LEAD[d['state']], why=d['why'], start=w['start'], last=w['last'], since=d['since'], strange=w.get('strange', 0) >= STRANGE) for w in works for d in [(shown.get(w['id']) or w)['decision']]}
     places = list(dict.fromkeys((w['folder'], w['machine']) for w in sorted(works, key=lambda w: (not w['alive'], -w['last'])) if w['folder']))
     running = [a for a in agents.values() if a['st'] in GOING]
-    says, then = seen(said_now(note or {}, lead, len(alive))), seen((note or {}).get('next') or '')
+    says, then = counted(seen(said_now(note or {}, lead, len(alive)))), seen((note or {}).get('next') or '')
     if any(not n['ready'] and not n['put'] for n in needs): says = pressing(says)
     if calm(): says, then = settled(says) or settled(last_words(lead)), settled(then)
     return dict(pid=P.short_id(g['key']), works=[w['id'] for w in g['works']], name=g['name'], moved=(note or {}).get('moved') or {}, about=(note or {}).get('about', ''), now=says, next=then, folder=(alive or works)[-1]['folder'] if works else None, machine=(alive or works)[-1]['machine'] if works else None,

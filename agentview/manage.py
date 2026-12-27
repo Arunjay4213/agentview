@@ -55,7 +55,7 @@ def ways(work):
     open      {command, where}, or None when it is open in an ordinary window"""
     if not work.get('local', True):
         if work.get('reach', L.HERE) == L.HERE and work.get('ways'): return dict(work['ways'], open=how_to_open(work))   # computed on that computer
-        why = f"{work.get('machine') or 'Its computer'} does not answer now."
+        why = f'{L.away(work)}.'
         return dict(D.ways(work), why=why, stop=dict(can=False, why=why, tell=None), carry_on=dict(can=False, why=why, what=None, running=None), open=None)
     direct = D.ways(work); state = work['decision']['state']; alive = _alive(work); in_tmux = direct['way'] == D.TMUX
     running = _running(work) if alive else None; why = what = None
@@ -124,17 +124,18 @@ def start(app, body):
 def carry_on(app, body):
     """body: id, work, pid and procStart (when it runs), text (optional), even_if_running (optional), and
     answer (optional): {n, agent, answers} or {n, agent, allow} as for `send`, or {text} when the question is not known.
-    n and question (optional): the card that `text` or `answer` belongs to, as for `send`. Returns the same as start."""
+    n, question and chosen (optional): the card that `text` or `answer` belongs to, as for `send`. Returns the same as start."""
     return _to(app, 'carry_on', body)
 def stop_turn(app, body):
     """body: id, work, pid, procStart. Returns the same as send."""
     return _to(app, 'stop_turn', body)
 
 def on_screen(app, sid):
+    """Like deliver.on_screen. state NO_ANSWER: the other computer could not be asked, so a later look can show more."""
     there, plain = _place(app, work=sid)
     if not there: return D.on_screen(app, sid)
     try: return L.press(there, 'on_screen', dict(work=plain))
-    except (L.NotSent, L.LineLost) as e: return dict(kind=None, why=str(e))
+    except (L.NotSent, L.LineLost) as e: return dict(kind=None, state='NO_ANSWER', why=str(e))
 
 HERE = {   # everything that can be done, also for a linked computer. Nothing else exists.
     'send': lambda app, b: D.send(app, dict(b, kind=b['kind'] if b['kind'] != D.STOP else None)),
@@ -163,7 +164,7 @@ def _to(app, action, body):
         app.store.log('SENT_THERE', act=first)
     try:
         if action in ('send', 'carry_on'): D.still_asked(app, body)
-        answer = L.press(there, action, {k: v for k, v in body.items() if k != 'machine'} | (dict(work=plain, checked=True) if plain else {}))
+        answer = L.press(there, action, {k: v for k, v in body.items() if k not in ('machine', 'chosen')} | (dict(work=plain, checked=True) if plain else {}))
     except Refused as e: answer = dict(first['answer'], state=REFUSED, why=str(e))
     except L.NotSent as e: answer = dict(first['answer'], state=REFUSED, why=str(e))
     except L.LineLost: return first['answer']   # it may have arrived. `status` asks by the id and never sends it again

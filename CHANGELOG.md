@@ -1,5 +1,34 @@
 # Changes
 
+## 0.3.0
+
+Update with the install line of the README. Your notes, marks and settings stay.
+
+Repaired:
+
+- What you type right after a press on "Send" stays complete.
+- A chosen answer belongs to its words. When the question or its options change, the page takes the choice back and says so.
+- When a second computer does not answer for some seconds, its questions and your text stay on the page.
+- The last change of an agent could stay missing on the code page of its task until something new happened.
+- An old session that you opened could lose its beginning in Agentview after a day. The files of Claude Code were never touched.
+- Your own messages are shown as you typed them. HTML words, list numbers and line breaks could be missing.
+- A second click right after "Mark done" or "Not now" no longer presses what stands there next.
+
+New:
+
+- The page has a new look: another font, square corners, grey tones, and one yellow that only marks what needs you.
+- While Agentview or a second computer starts, the page opens at once and says so.
+- The field for a message takes several lines. Shift and Enter makes a new line, Enter sends.
+- A task title that is cut off shows as a whole when you point at it.
+- After "Not now" you can always bring the question back.
+- The part on a second computer needs about half of the memory.
+
+Known faults:
+
+- `agentview set leave-out B` replaces the folder A that you left out before. Name both: `agentview set leave-out A:B`.
+- For code on a second computer, the last change can stay missing on the code page until something new happens there.
+- The code page of a task with a very large change stops for some seconds while it opens.
+
 ## 0.2.0
 
 The first public version.

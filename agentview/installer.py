@@ -248,18 +248,19 @@ def install(a):
             if run('loginctl', 'enable-linger').returncode == 0: notes['linger'] = True; write_notes(notes); say('Switched on "linger" for your user, so that it also runs while nobody is logged in.')
             else: say('It runs only while you are logged in here. To change that, run: sudo loginctl enable-linger ' + os.environ.get('USER', ''))
         failed = start(kind, state, r, args, log) or failed
-    began = time.time(); told = answers = False   # a big database is checked first, so as long as the program lives it is only not ready yet
+    began = time.time(); told = answers = False; now = SILENT   # a big database is checked first, so as long as the program lives it is only not ready yet
     while not failed and not answers and time.time() - began < (PATIENCE if alive(role) else 5):
-        answers = isinstance(running(port), dict) if role == SERVE else collector_answers(a.listen, port)
-        if not answers and not told and time.time() - began > 8: told = True; say('It is still starting. This can take a minute when there is much to check.')
+        now = page_state(running(port)) if role == SERVE else collector_state(a.listen, port, state); answers = now == ANSWERS
+        if not answers and not told and time.time() - began > 8: told = True; say('It is still starting. After an update this can take some minutes.')
         answers or time.sleep(.3)
 
     in_path = os.path.dirname(COMMAND) in os.environ.get('PATH', '').split(':')
     say(f"Agentview is {'updated' if 'time' in notes else 'installed'}.", f'  Program:   {short(PROGRAM)}', f'  Command:   {short(COMMAND)}' + ('' if in_path else '   (this folder is not in your PATH, so type the whole name)'),
         f"  Service:   {short(service_file(kind, role)) if kind != PLAIN else 'started in the background'}", f'  Cache:     {short(state)}')
     notes['time'] = int(time.time()); write_notes(notes)
-    if not answers: say('', 'But it does not answer.' + (f' {failed}' if failed else ''), *(['The last lines that it wrote:'] + ['  ' + l for l in ls] if (ls := last_lines(kind, state, role)) else []), *how_to_stop(kind, state, role)[1:]); return 1
-    if role == SERVE: say('', f'The page:   http://127.0.0.1:{port}/', 'It opens by itself when an agent starts to work. To open it now:   ' + ('agentview' if in_path else short(COMMAND)) + ' open', '', *notes_line(state))
+    if now == STARTING: say('', 'It is still starting and goes on by itself. Until then the page says so.')
+    elif not answers: say('', 'But it does not answer.' + (f' {failed}' if failed else ''), *(['The last lines that it wrote:'] + ['  ' + l for l in ls] if (ls := last_lines(kind, state, role)) else []), *how_to_stop(kind, state, role)[1:]); return 1
+    if role == SERVE: say('', f'The page:   http://127.0.0.1:{port}/', 'It opens by itself when an agent starts to work. To open it now:   ' + ('agentview' if in_path else short(COMMAND)) + ' open', '', *([] if now == STARTING else notes_line(state)))
     else: say('', f'It answers at {a.listen} port {port}, only with its token.', link_line(a))
     say(*how_to_stop(kind, state, role), f"Remove it:   sh {short(os.path.join(PROGRAM, 'uninstall.sh'))}"); return 0
 
@@ -275,10 +276,12 @@ def state_dir_name():
 def write_notes(notes):
     with open(NOTES, 'w') as f: json.dump(notes, f, indent=1)
 
-def collector_answers(address, port):
-    try: L.ask(address, port, 'no token'); return True
-    except L.NotUsable as e: return 'token' in str(e)
-    except Exception: return False
+ANSWERS, STARTING, SILENT = 'ANSWERS', 'STARTING', 'SILENT'   # SILENT: nothing that is ours answers
+def page_state(d): return SILENT if not isinstance(d, dict) else STARTING if d.get('starting') else ANSWERS
+def collector_state(address, port, state):
+    try: L.ask(address, port, L.read_token(os.path.join(state, 'collect-token')), after=2 ** 60); return ANSWERS
+    except L.Starting: return STARTING
+    except Exception: return SILENT
 
 def remove(path):
     if os.path.isdir(path) and not os.path.islink(path): shutil.rmtree(path)

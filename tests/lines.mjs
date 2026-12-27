@@ -1,0 +1,15 @@
+import { createRequire } from 'module';
+const { chromium } = createRequire(new URL('../tools/shot/', import.meta.url))('playwright-core');
+const [url, ids, pictures] = process.argv.slice(2), pids = JSON.parse(ids); let bad = 0; const check = (what, ok, got = '') => { if (!ok) { bad++; console.log('WRONG', what + ':', String(got).replace(/\s*\n\s*/g, ' / ').slice(0, 700)); } };
+const b = await chromium.launch(), p = await b.newPage({ viewport: { width: 1683, height: 970 } }), errors = []; p.on('pageerror', e => errors.push(String(e))); p.setDefaultTimeout(8000);
+const show = async (at, name) => { await p.goto(url + '#' + at); await p.waitForTimeout(900); if (pictures) await p.screenshot({ path: `${pictures}-${name}.png` }); return p.innerText('main'); };
+await p.goto(url); await p.locator('.foot').waitFor(); await p.waitForTimeout(900); if (pictures) await p.screenshot({ path: `${pictures}-home.png`, fullPage: true });
+const tile = async n => p.locator('.tile', { has: p.locator('h2', { hasText: n }) }).innerText(); let t = await tile('shop');
+check('the tile says what a new session does', /Write a small manual for this app/.test(t) && /Working/.test(t), t); t = await tile('orchard'); check('a task with a subagent at work is not finished', /Plant the trees/.test(t) && /Working/.test(t) && !/1 finished task/.test(t), t); t = await tile('pier'); check('stopped, on the tile', /You stopped it/.test(t), t);
+t = await show(pids.shop, 'shop'); check('and so does the project', /Write a small manual for this app\s+Working/.test(t) && !/No task is open/.test(t) && /Finished, 1/i.test(t), t);
+for (const n of ['grove', 'orchard']) { t = await show(`${pids[n]}/t1`, n); check(`${n}: the subagent makes it a step`, /^Plant the trees\s+Working/.test(t) && /Still at work/.test(t) && /Water the trees/.test(t) && /1 (more )?subagent worked on this task/.test(t), t); }
+t = await show(`${pids.pier}/t1`, 'pier'); check('stopped, at the task and the step', /You stopped it/.test(t) && /Step 2 of 3, Stopped/i.test(t) && !/Not worked on now/i.test(t), t); check('and in the list of projects', /pier\s+You stopped it/.test(await p.innerText('#lists')), await p.innerText('#lists'));
+t = await show(`${pids.shop}/t9`, 'gone'); check('nobody says where it went when nobody knows', /not in the list any more/.test(t) && !/another task/.test(t), t);
+await p.goto(url); await p.waitForTimeout(600); await p.locator('button', { hasText: 'What is new' }).click(); await p.waitForTimeout(500); t = await p.innerText('#side'); if (pictures) await p.screenshot({ path: `${pictures}-news.png` }); check('one error is one line, and it says what to do', t.split('bakery').length === 2 && /signed out\. Type \/login/.test(t), t);
+check('two results of two sessions, a few minutes apart', /The big trees stand in a row/.test(t) && /The fence is painted green/.test(t), t); check('what the owner said is no news', !/You rejected/.test(t), t);
+check('no errors in the page', !errors.length, errors); await b.close(); process.exit(bad ? 1 : 0);

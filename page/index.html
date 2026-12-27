@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="{{token}}">
+<meta name="version" content="{{version}}">
+<title>Agentview</title>
+<link rel="icon" id="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/picture.css">
+<link rel="preload" href="/fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the work</a>
+<div id="notice" role="status" hidden></div>
+<div id="frame"><header id="top"></header><div id="lists" hidden></div><main id="main" tabindex="-1"></main></div>
+<aside id="side" tabindex="-1" aria-label="Beside the page" hidden></aside>
+<aside id="reader" tabindex="-1" aria-label="What you opened" hidden></aside>
+<div id="choose" role="status" hidden><b>Press the sentence that is wrong.</b> <button class="btn">Cancel <kbd>Esc</kbd></button></div>
+<button id="fresh" class="btn main" hidden></button>
+<div id="said" class="heard" role="status" aria-live="polite"></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<noscript>This page needs JavaScript. It loads nothing from other sites.</noscript>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

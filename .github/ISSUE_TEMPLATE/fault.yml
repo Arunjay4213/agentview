@@ -1,0 +1,32 @@
+name: Something is wrong
+description: It does not start, the page says something untrue, or a button does not work.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Please use invented names. Everyone can read this, so leave out real project names, paths and keys."
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, what happened, and what did you expect?
+      description: If the page says something untrue, copy that sentence.
+    validations: { required: true }
+  - type: dropdown
+    id: demo
+    attributes:
+      label: Does it happen in the demo too?
+      description: "agentview demo"
+      options: ["Yes", "No", "I did not try"]
+    validations: { required: true }
+  - type: input
+    id: system
+    attributes:
+      label: Your system
+      placeholder: Ubuntu 24.04 in WSL, Python 3.12, Claude Code 2.1, Firefox
+    validations: { required: true }
+  - type: textarea
+    id: status
+    attributes:
+      label: What does "agentview status" say?
+      description: Look through it first and take out what is private.
+      render: text

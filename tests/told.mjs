@@ -1,0 +1,15 @@
+// told.mjs URL: presses through the demo and reads what the page says afterwards
+import { createRequire } from 'module'; const { chromium } = createRequire(new URL('../tools/shot/', import.meta.url))('playwright-core');
+const url = process.argv[2], b = await chromium.launch({ args: ['--no-sandbox'] }), p = await b.newPage({ viewport: { width: 1366, height: 768 } }), rest = ms => new Promise(r => setTimeout(r, ms)); p.setDefaultTimeout(6000);
+let wrong = 0; const check = (name, ok, got = '') => { if (!ok) { wrong++; console.log('WRONG', name, String(got).replace(/\s+/g, ' ').slice(0, 300)); } }, text = q => p.locator(q).innerText().catch(() => ''), go = async h => { await p.goto(url + h); await rest(700); };
+const until = async (f, ms) => { for (const end = Date.now() + ms; Date.now() < end; await rest(300)) if (await f()) return true; return false; };
+try {
+  await p.goto(url); await p.locator('.tile').first().waitFor(); const ids = await p.evaluate(() => [...document.querySelectorAll('.tile')].map(t => t.dataset.key.slice(2))), shop = ids.find(x => x.startsWith('kettle'));
+  await go(`#${shop}/t1`); check('the question stands there once', /the question above/.test(await text('.dock')) && !/It asks/.test(await text('.dock')), await text('.dock')); check('a step that waits is not told as done', !/did this step/.test(await text('#main')), await text('#main'));
+  await p.locator('#main [data-code], #main .pieces, #main [data-slot=pieces]').first().waitFor(); await p.locator('#main').getByText('3 years', { exact: true }).first().click(); await p.locator('#main').getByRole('button', { name: /^Send/ }).first().click();
+  check('the finished code is there soon, with its new sentence', await until(async () => /finished and valid for 3 years/.test(await text('#main')) && /Gives each voucher an end date, 3 years/.test(await text('#main')), 34000), await text('#main'));
+  await go(`#${shop}/t2`); await p.getByRole('button', { name: 'Mark done' }).click(); await p.locator('#toast').getByText(/\w/).first().waitFor(); check('marking says that its subagents go on, the session itself rests', /Its subagents go on working/.test(await text('#toast')), await text('#toast')); await rest(900); check('the way back is an action', /Open it again/.test(await text('#main')), await text('#main'));
+  await go('#'); const tile = p.locator('.tile').filter({ hasText: 'Kettle' }), t = await tile.innerText(); check('finished tasks stand behind their number', /2 finished tasks/.test(t) && !/Sell gift vouchers|Offer the shop/.test(t), t);
+  await go('#~ask'); await p.locator('#side textarea, #side input').first().fill('What have you done since my last message?'); await p.keyboard.press('Enter'); await p.locator('#side').getByText(/^Show the \d+ records?/).first().click(); await rest(800); const r = await text('#side'); check('a question in the records is no command that worked', /asked you/.test(r) && /you answered/.test(r) && !/ ran /.test(r), r);
+} catch (e) { wrong++; console.log('WRONG', String(e).slice(0, 300)); }
+await b.close(); console.log(wrong ? `told: ${wrong} wrong` : 'told: all right'); process.exit(wrong ? 1 : 0);

@@ -1,0 +1,48 @@
+name: Tests
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  program:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.9", "3.15"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951   # v10.4.2, there is no tag v10
+        with: { enable-cache: false }
+      - name: tmux
+        run: command -v tmux || if [ "$RUNNER_OS" = macOS ]; then brew install tmux; else sudo apt-get update && sudo apt-get install -y tmux; fi
+      - name: Python
+        run: uv python install ${{ matrix.python }} && echo "PYTHON=$(uv python find ${{ matrix.python }})" >> "$GITHUB_ENV"
+      - run: JOBS=3 sh tools/test.sh
+
+  browser:
+    name: The page in a real browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm ci && npx playwright-core install --with-deps chromium
+        working-directory: tools/shot
+      - run: command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
+      - run: JOBS=2 sh tools/test.sh
+
+  install:
+    name: Install, open, update, remove (${{ matrix.os }})
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: sh tools/release.sh dist && sh tools/try-install.sh dist

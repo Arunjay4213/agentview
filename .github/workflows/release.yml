@@ -1,0 +1,21 @@
+# A tag such as v0.1.0 makes a release with the package, its checksum and install.sh. It stays a draft until a person publishes it.
+name: Release
+on: { push: { tags: ["v*"] } }
+permissions: { contents: read }
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag, the package and the changelog name the same version
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          grep -qx "version = \"$version\"" pyproject.toml
+          grep -qx "VERSION = '$version'" agentview/version.py
+          grep -qx "## $version" CHANGELOG.md   # not "(not released yet)"
+      - run: sh tools/release.sh dist && sh tools/try-install.sh dist
+      - name: Draft of the release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "Agentview ${GITHUB_REF_NAME#v}" --notes "What is new stands in [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md)."

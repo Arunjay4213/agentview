@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+/dist/
+/ship/*.tar.gz
+/ship/*.new
+/tools/shot/node_modules
+.DS_Store

@@ -98,8 +98,8 @@ class Play:
         how, when = self.did.get(VOUCHER, [(None, 0)])[0]; label = next((l for l in ('1 year', '3 years', 'No end') if how and how.lower().strip('. ') == l.lower()), None); ends = [m for x in mine for m in re.findall(r'valid for (\d years?)', x)] + ['No end' for x in mine if re.search(r'are without an end date', x)]
         want(f'{at}: how long', set(ends) <= {label}, (how, mine)); built = self.a.story.valid; want(f'{at}: the sentence about the code is renewed with it', set(re.findall(r'valid for (\d years?)|(no end date)', t['code']['about'])) == ({(built, '')} if built and built != 'No end' else {('', 'no end date')} if built else set()), (built, t['code']['about'])) if t['code'] else None
         read = lambda: self.a.code(dict(pid=p['pid'], task=t['id'])); d = read(); d = read()
-        for _ in range(200):   # the files are read beside the page, which asks again as soon as they are there
-            if not d['renewing']: break
+        for _ in range(200):   # the files are read beside the page, which asks again as soon as they are there. Not d['renewing']: that also stands for a renewal that is only due some seconds later
+            if not self.a.codes.renewing: break
             wait(.01); d = read()
         d = read(); text = {f['name']: f['after'] for f in d['files']}; says = d['about'] + ' '.join(m['say'] for m in d['main'])
         code = re.findall(r'end: yearsFromNow\((\d)\)', text.get('src/vouchers/create.js', '')); told = re.findall(r'(\d) years?\b', says)

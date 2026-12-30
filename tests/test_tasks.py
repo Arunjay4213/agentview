@@ -25,6 +25,9 @@ want('no step goes away that ended', names(by['t1'])[0], ('Measure', 'DONE')); w
 ids3 = dict(ids2, s2r3=dict(work='A', ask=12, t=12)); third = dict(keep_ids(dict(tasks=[task('Make the shop and the search faster', ['s2r1', 's2r3'], [step('Measure', 'DONE', ['s2h1'])]), task('Write the guide', ['s2r2'])]), ids3, second), ids=ids3)
 want('a new request gives a new name', {t['id']: t['name'] for t in third['tasks']}['t1'], 'Make the shop and the search faster')
 
+# two requests of one session, the first one is finished: a list that puts both into one task does not make the finished one vanish
+k = {f's1r{i}': dict(work='A', ask=i, t=i) for i in (1, 2, 3)}; apart = dict(keep_ids(dict(tasks=[task('Find a good oven', ['s1r1'], [], 'DONE'), task('Repair the shop page', ['s1r2'])]), dict(k), None), ids=dict(k))
+for n in (1, 2): apart = dict(keep_ids(dict(tasks=[task('Repair the shop page', ['s1r1', 's1r2', 's1r3'])]), dict(k), apart), ids=dict(k)); want(f'the finished one stays, list {n}', ({t['id']: (t['name'], t['state'], sorted(t['items'])) for t in apart['tasks']}, apart['moved']), ({'t1': ('Find a good oven', 'DONE', ['s1r1']), 't2': ('Repair the shop page', 'WORKING', ['s1r2', 's1r3'])}, {}))
 # a task that another one took over leads there, also later
 ids4 = ids3; fourth = dict(keep_ids(dict(tasks=[task('Everything about the shop', ['s2r1', 's2r2', 's2r3'])]), ids4, third), ids=ids4); want('moved', fourth['moved'], {'t2': 't1'}); want('one task', [t['id'] for t in fourth['tasks']], ['t1'])
 fifth = keep_ids(dict(tasks=[task('Everything about the shop', ['s2r1', 's2r2', 's2r3'])]), ids4, fourth); want('still moved', fifth['moved'], {'t2': 't1'})

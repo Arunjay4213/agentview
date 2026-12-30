@@ -207,6 +207,7 @@ def keep_ids(new, ids, old, made=0):
         if k in by: continue
         best = max((t for t in new['tasks'] if t['id'] in first), key=lambda t: len(first[t['id']] & set(was[k])), default=None)
         theirs = {i for i in was[k] if i not in put}; own = {i for i in theirs if sum(i in x for x in was.values()) == 1}   # one request can stand in several tasks. A finished task is only taken over by the one that has what was asked for in it alone: the model leaves out old ones
+        if best and o['state'] == 'DONE' and best['id'] in before and not same_step(o['name'], before[best['id']]['name']): best['items'] = [i for i in best['items'] if i not in own]; continue   # both stood in the list as two tasks: a finished one does not vanish into its neighbour
         if best and (2 * len(first[best['id']] & own) > len(own) if o['state'] == 'DONE' else first[best['id']] & theirs): into.setdefault(best['id'], []).append(k)
     moved = {ks[0]: t for t, ks in into.items() if len(ks) == 1}   # one list that puts several tasks into one is too coarse: they stay
     for k, o in before.items():

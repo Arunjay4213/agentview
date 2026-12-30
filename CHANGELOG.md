@@ -7,6 +7,7 @@ Repaired:
 - The end of a long last message did not reach the small model. So finished work could stand there as "not checked yet", with a step that never ended.
 - The same for your own messages, plans and the reports of subagents: a long one keeps its beginning and its end, and the model is told where Agentview left out a part.
 - A finished phase of a workflow was shown as "Working" while the next phase ran.
+- A finished task could vanish into the next task of the same session.
 - "Needs you" kept a request that the agent had taken back in its newest message.
 - "Next: ..." is no longer shown when all sessions of a project rest, because then nobody does it.
 

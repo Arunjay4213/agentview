@@ -138,7 +138,8 @@ def put_in(note, ids, places, starts={}):
 def items(store, works, name, clock, short, limit=24, told=''):
     """What the owner asked for in all sessions of a project, and the parts of the living work, each with an id. Returns (texts for the model, {id: what it is}). The leading session is marked, when there are several. told: what was said about the project elsewhere. It stands behind the last words that it can settle."""
     from . import records as R
-    texts, ids = [], {}; lead = leading(works) if len(works) > 1 else None
+    from .mind import LAST, final_words
+    texts, ids = [], {}; lead = leading(works) if len(works) > 1 else None; newest = {w['id'] for w in sorted(works, key=lambda w: w['last'])[-3:]}   # what they said last is shown whole. Of the older ones the parts of their work tell the result
     for i, w in enumerate(sorted(works, key=lambda w: w['last'])[-limit:]):
         b = store.note(w['id'], 'BOARD'); out = []
         asks = [e for e in store.events(w['id'], agent='', kinds=(R.ASK,)) if e.get('via') != 'AUTO' and len(e['text'].strip()) > 3]
@@ -152,8 +153,8 @@ def items(store, works, name, clock, short, limit=24, told=''):
         units = sorted([(f['start'] or 0, f"group \"{f['title']}\" of {len(mine[i2])} helpers ({'; '.join(short(h['title'], 40) for h in mine[i2][:8])})", f['state'], [h['id'] for h in mine[i2]], '') for i2, f in flows.items() if mine[i2]] + [(h['start'], f"\"{h['title']}\"", h['state'], [h['id']], h.get('said') or '') for h in alone] + [(h['start'], f"\"{h['title']}\" of the group \"{flows[f]['title']}\"", h['state'], [h['id']], h.get('said') or '') for f, hs in mine.items() if 1 < len(hs) <= 24 for h in hs], key=lambda u: u[0])
         for j, (t, what, state, who, said) in enumerate(units[-110:]): k = f's{i + 1}h{j + 1}'; ids[k] = dict(work=w['id'], helpers=who); out.append(f"[{k}] {clock(t)} helper {what}: {state}. {short(said, 160) if len(units) < 40 or j >= min(len(units), 110) - 30 else ''}")
         for j, g in enumerate(own_changes(store, w)): k = f's{i + 1}c{j + 1}'; ids[k] = kept(w, g); out.append(f"[{k}] {clock(g['first'])} {'' if g.get('agent') else 'it changed '}{', '.join(g['files'][:7])}: {'; '.join(short(t, 260 if g.get('agent') else 70) for t in dict.fromkeys(g['titles'][:1] + g['titles'][-2:]))}")
-        say = (w['last_say'] or {}).get('text')
-        if out: texts.append(f"SESSION \"{name(w, b)}\", {clock(w['start'])} to {clock(w['last'])}, {w['decision']['state']}{', THIS ONE LEADS' if w is lead else ''}\n" + '\n'.join(out) + (f"\nits last words: {short(say, 700)}" if say else '') + ''.join(f"\nCHECKED: \"{x['title']}\" waits in a session of another project. It is no goal and no step of this one." for x in (say and store.need(w['id'], w['last_say']['n']) or {}).get('needs', []) if x.get('standing') == 'WAITS_ELSEWHERE'))
+        say = final_words(w['last_say'], LAST if w['id'] in newest else 700)
+        if out: texts.append(f"SESSION \"{name(w, b)}\", {clock(w['start'])} to {clock(w['last'])}, {w['decision']['state']}{', THIS ONE LEADS' if w is lead else ''}\n" + '\n'.join(out) + (f"\nits last words: {say}" if say else '') + ''.join(f"\nCHECKED: \"{x['title']}\" waits in a session of another project. It is no goal and no step of this one." for x in (say and store.need(w['id'], w['last_say']['n']) or {}).get('needs', []) if x.get('standing') == 'WAITS_ELSEWHERE'))
     if texts and told: texts[-1] += f"\nSINCE THEN, in sessions of other projects. This session does not know it, and it counts more than its last words. What was done, decided or published there is DONE here too, and no step may still wait for it:\n{told}"
     return texts, ids
 

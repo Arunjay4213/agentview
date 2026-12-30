@@ -63,11 +63,23 @@ from .times import at as clock
 def short(s, n):
     s = ' '.join((s or '').split()); return s if len(s) <= n else s[:n - 1] + '…'
 
-def line(e, key):
+LEFT_OUT = ' [Agentview left out a part here. The message itself is complete] '
+LAST = 8000   # a last message as it is stored: its first 6000 letters and its last 1500, see said_() in records.py
+def gist(s, n):
+    """What an agent said, in at most n letters. A long message keeps its beginning and its end, because the result can stand in both, and says that the gap is ours: a message that just stops reads like work that is not finished."""
+    s = ' '.join((s or '').split()); n -= len(LEFT_OUT); return s if len(s) <= n + len(LEFT_OUT) else s[:n * 2 // 3] + LEFT_OUT + s[-(n - n * 2 // 3):]
+def final_words(say, n=LAST):
+    """The last message of a session, which holds its result."""
+    text, end = (say or {}).get('text') or '', (say or {}).get('end')
+    if end: text = text[:-1]; i = text.rfind(end[:60]); text = text[:i] + end if i >= 0 else text + LEFT_OUT + end   # the two parts can overlap
+    return gist(text, n)
+
+def line(e, key, last=None):
+    """last: the last message of the session. It is shown whole, the ones before it in short."""
     k = e['k']; head = f"[{key}] {clock(e['t'])} "
     if k == R.ASK: return head + 'OWNER SAYS: ' + short(e['text'], 2500)
     if k == R.PEER: return head + 'ANOTHER PROGRAM SAYS: ' + short(e['text'], 800)
-    if k == R.SAY: return head + 'AGENT SAYS: ' + short(e['text'], 1800)
+    if k == R.SAY: return head + 'AGENT SAYS: ' + (final_words(last) if last and last['n'] == e['n'] else gist(e['text'], 1800))
     if k == R.THINK: return head + 'AGENT THINKS: ' + short(e['text'], 400)
     if k == R.NOTE: return head + f"BACKGROUND WORK {e['status']}: {e['title']}. {short(e['text'], 1200)}"
     if k == R.STOP: return head + 'OWNER STOPPED THE AGENT'
@@ -219,7 +231,7 @@ class Notes:
     def __init__(self, picture, events, rules=''):
         self.p, self.rules, self.keys, self.main, self.helpers = picture, rules, {}, [], []
         for e in events:
-            key = f"r{e['n']}"; t = line(e, key)
+            key = f"r{e['n']}"; t = line(e, key, picture.get('last_say'))
             if t: self.keys[key] = e; self.main.append((e, t))
         for i, h in enumerate(sorted(picture['helpers'], key=lambda h: (h['start'], h['id']))): h['key'] = f'h{i + 1}'; self.keys[h['key']] = h; self.helpers.append(h)
         self.kids = {}
@@ -304,7 +316,7 @@ class Notes:
     def _noted(self, noted, n=30): return '\n'.join(f"- {clock(m['t'])} {m['kind']} {m['headline']} {short(m['did'], 160)}" for m in noted[-n:]) or '(nothing)'
 
     def board(self, model, old, noted, facts):
-        new = self._since(old['upto'] if old else 0, 14_000); past = '(none yet)'
+        new = self._since(old['upto'] if old else 0, 14_000 + LAST); past = '(none yet)'
         if old: past = json.dumps(dict(title=old['title'], headline=old['headline'], threads=[dict({k: x[k] for k in ('name', 'you_get', 'status', 'next', 'steps')}, settled=x['settled']['text'], now=x['now']['text'], risk=x['risk']['text'], helpers=[self.name(h) for h in x['helpers']]) for x in old['threads']]), ensure_ascii=False)
         d = model(VOICE, redact(self._intro(1500) + f"\nEXACT FACTS FROM CODE (these are true): {facts}\n\nTHE OWNER SAID:\n{self._asks(6000)}\n\nYOUR LAST DESCRIPTION:\n{past}\n\nNOTED BEFORE:\n{self._noted(noted[-12:])}\n\nHELPERS:\n{self._helpers(new[0][0]['t'] if old and new else 0)}\n\nNEWEST RECORDS OF THE MAIN AGENT:\n"
             + '\n'.join(t for _, t in new) + '\n\nDescribe where each thing stands now.'), BOARD)
@@ -325,7 +337,7 @@ class Notes:
 
     def need(self, model, facts, later='', files='', others=(), theirs=(), heard={}):
         """others: [(id, words, name)] of the open sessions that its last message may speak of. theirs: [(id, words, name, back)] of what other open sessions ask the owner themselves: a report about it is no second question. name: finds the name by which this session would call the other one, or None. back: the other one tells about this session. heard: {id [o..]: dict(work, by, said, t)} of what was said in other sessions."""
-        recent = '\n'.join(t for _, t in self.main[-25:])[-14000:]; asks = self._asks(4000)
+        recent = '\n'.join(t for _, t in self.main[-25:])[-14_000 - LAST:]; asks = self._asks(4000)
         d = model(VOICE, redact(self._intro(1500) + f'\nTHE OWNER SAID:\n{asks}\n\nNEWEST RECORDS:\n{recent}\n\nWHAT IS OPEN NOW: {facts}\n\n{later}{files}' + ('OPEN SESSIONS THAT THE LAST MESSAGE MAY SPEAK OF. They are here only so that you can give their id. Never write an item about them that the last message does not contain:\n' + '\n'.join(f'[w{i + 1}] {t}' for i, (_, t, _) in enumerate(others)) + '\n\n' if others else '') + ('QUESTIONS OF OTHER SESSIONS. The owner sees each of them already, and answers it there:\n' + '\n'.join(f'[q{i + 1}] {t}' for i, (_, t, *_) in enumerate(theirs)) + '\n\n' if theirs else '') + 'What waits for the owner?'), NEED)
         self.foreign(d['needs'], theirs)
         other = lambda x: x['kind'] != 'READY' and (x['standing'] == WAITS_ELSEWHERE or bool(x.get('same_question'))); fits = lambda x: likeness(x['title'], x['words']); d['needs'] = [x for x in d['needs'] if not (other(x) and x['words'] and any(y is not x and y['words'] == x['words'] and (not other(y) or fits(y) > .5 and not fits(x)) for y in d['needs']))]   # the same words are not two questions, one of them for somebody else. The one that they tell about stays

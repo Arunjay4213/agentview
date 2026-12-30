@@ -1,5 +1,12 @@
 # Changes
 
+## Not released yet
+
+Repaired:
+
+- The end of a long last message did not reach the small model. So finished work could stand there as "not checked yet", with a step that never ended.
+- "Next: ..." is no longer shown when all sessions of a project rest, because then nobody does it.
+
 ## 0.3.0
 
 Update with the install line of the README. Your notes, marks and settings stay.

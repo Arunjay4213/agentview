@@ -14,6 +14,7 @@ AGENT = {S.RUNNING: 'NOW', S.WAITING: 'WAIT', S.FINISHED: 'DONE', S.FAILED: 'FAI
 LEAD = {S.WORKING: 'NOW', S.WORKING_IN_BACKGROUND: 'WAIT', S.NEEDS_YOU: 'NEEDS', S.YOUR_TURN: 'REST', S.YOU_STOPPED: 'HALTED', S.QUIET_TOO_LONG: 'STILL', S.HIT_ERROR: 'LIMIT', S.ENDED: 'CLOSED', S.DIED: 'CUT', S.MACHINE_UNREACHABLE: 'AWAY'}
 STEP = dict(DONE='DONE', DROPPED='LOST', NOW='NOW', STOPPED='PAUSED', LATER='NEXT')   # PAUSED: nobody works on it now. HALTED only when the records show that it was stopped
 THREAD = dict(RUNNING='NOW', WAITS_FOR_OWNER='NOW', WAITS_FOR_OTHER='WAIT', STOPPED='PAUSED', DONE='DONE')
+NEXT_COMES = ('NOW', 'WAIT', 'NEEDS', 'STILL', 'AWAY')   # the states of a session that goes on by itself or after an answer, or of which nobody knows
 RESTS = ((S.QUIET_TOO_LONG, 'STILL'), (S.MACHINE_UNREACHABLE, 'AWAY'), (S.HIT_ERROR, 'LIMIT'), (S.YOU_STOPPED, 'HALTED'), (S.DIED, 'CUT'))   # what an open step is while its session is in this state
 GOING = ('NOW', 'WAIT', 'NEEDS')
 
@@ -266,6 +267,7 @@ def project(g, note, shown, name, now, looked, closed={}):
     places = list(dict.fromkeys((w['folder'], w['machine']) for w in sorted(works, key=lambda w: (not w['alive'], -w['last'])) if w['folder']))
     running = [a for a in agents.values() if a['st'] in GOING]
     says, then = counted(seen(said_now(note or {}, lead, len(alive)))), seen((note or {}).get('next') or '')
+    if not running and not any(l['alive'] and l['state'] in NEXT_COMES for l in leads.values()): then = ''   # it tells what the agents do next. When all of them rest, nobody does it
     if any(not n['ready'] and not n['put'] for n in needs): says = pressing(says)
     if calm(): says, then = settled(says) or settled(last_words(lead)), settled(then)
     return dict(pid=P.short_id(g['key']), works=[w['id'] for w in g['works']], name=g['name'], moved=(note or {}).get('moved') or {}, about=(note or {}).get('about', ''), now=says, next=then, folder=(alive or works)[-1]['folder'] if works else None, machine=(alive or works)[-1]['machine'] if works else None,

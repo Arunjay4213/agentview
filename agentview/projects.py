@@ -135,23 +135,30 @@ def put_in(note, ids, places, starts={}):
     asked = {(r['work'], r['changes'][0]) for r in ids.values() if 'changes' in r}; old = note.get('nowhere', []); twice = {tuple(x[:2]) for x in old if len(x) == 3}
     note['nowhere'] = [x for x in old if tuple(x[:2]) not in asked] + [[r['work'], *(r['changes'] if 'changes' in r else r['helpers'][:1]), *(['TWICE'] if 'changes' in r and (r['work'], r['changes'][0]) in twice else [])] for k, r in ids.items() if k not in placed]
 
+def in_phases(f, helpers, short):
+    """A workflow, as one unit for each of its phases: (start, words, state, ids, ''). As one unit, a phase that is finished would look as if it went on while the next one runs."""
+    by = {}
+    for h in helpers: by.setdefault(h.get('phase') or '', []).append(h)
+    def state(hs): n = {}; [n.__setitem__(h['state'], n.get(h['state'], 0) + 1) for h in hs]; return f['state'] if len(by) == 1 else ', '.join(f'{k} {s}' for s, k in n.items())
+    return [(f['start'] or 0 if len(by) == 1 else hs[0]['start'] or 0, (f"phase \"{p}\" of the " if len(by) > 1 else '') + f"group \"{f['title']}\": {len(hs)} helpers ({'; '.join(short(h['title'], 40) for h in hs[:8])})", state(hs), [h['id'] for h in hs], '') for p, hs in by.items()]
 def items(store, works, name, clock, short, limit=24, told=''):
     """What the owner asked for in all sessions of a project, and the parts of the living work, each with an id. Returns (texts for the model, {id: what it is}). The leading session is marked, when there are several. told: what was said about the project elsewhere. It stands behind the last words that it can settle."""
     from . import records as R
-    from .mind import LAST, final_words
+    from .mind import LAST, final_words, gist, report, share
     texts, ids = [], {}; lead = leading(works) if len(works) > 1 else None; newest = {w['id'] for w in sorted(works, key=lambda w: w['last'])[-3:]}   # what they said last is shown whole. Of the older ones the parts of their work tell the result
-    for i, w in enumerate(sorted(works, key=lambda w: w['last'])[-limit:]):
+    works = sorted(works, key=lambda w: w['last'])[-limit:]; most = share(20_000, sum(min(45, w['asks']) for w in works), 420); room = share(16_000, sum(len(w['helpers']) for w in works), 160)   # one long list for all sessions: a few requests and reports are shown whole, many in short
+    for i, w in enumerate(works):
         b = store.note(w['id'], 'BOARD'); out = []
         asks = [e for e in store.events(w['id'], agent='', kinds=(R.ASK,)) if e.get('via') != 'AUTO' and len(e['text'].strip()) > 3]
         shown = asks if len(asks) <= 45 else asks[:5] + asks[-40:]
         for j, e in enumerate(shown):
-            k = f's{i + 1}r{j + 1}'; ids[k] = dict(work=w['id'], ask=e['n'], t=e['t']); out.append(f"[{k}] {clock(e['t'])} asked: {short(e['text'], 420)}")
-        if w['goal']: out.insert(1, f"   (that file says: {short(w['goal']['text'], 1800)})")
+            k = f's{i + 1}r{j + 1}'; ids[k] = dict(work=w['id'], ask=e['n'], t=e['t']); out.append(f"[{k}] {clock(e['t'])} asked: {gist(e['text'], most)}")
+        if w['goal']: out.insert(1, f"   (that file says: {gist(w['goal']['text'], 1800)})")
         for j, t in enumerate(b['threads'] if b else []):
             k = f's{i + 1}p{j + 1}'; ids[k] = dict(work=w['id'], thread=t['name'], helpers=t['helpers']); out.append(f"[{k}] part \"{t['name']}\", {t['status']}: {t['you_get']}. So far: {t['settled']['text'] or '-'} Now: {t['now']['text']}")
         flows = {f['id']: f for f in w['workflows']}; alone = [h for h in w['helpers'] if not h['parent'] and h.get('run') not in flows]; mine = {f: [h for h in w['helpers'] if h.get('run') == f and not h['parent']] for f in flows}
-        units = sorted([(f['start'] or 0, f"group \"{f['title']}\" of {len(mine[i2])} helpers ({'; '.join(short(h['title'], 40) for h in mine[i2][:8])})", f['state'], [h['id'] for h in mine[i2]], '') for i2, f in flows.items() if mine[i2]] + [(h['start'], f"\"{h['title']}\"", h['state'], [h['id']], h.get('said') or '') for h in alone] + [(h['start'], f"\"{h['title']}\" of the group \"{flows[f]['title']}\"", h['state'], [h['id']], h.get('said') or '') for f, hs in mine.items() if 1 < len(hs) <= 24 for h in hs], key=lambda u: u[0])
-        for j, (t, what, state, who, said) in enumerate(units[-110:]): k = f's{i + 1}h{j + 1}'; ids[k] = dict(work=w['id'], helpers=who); out.append(f"[{k}] {clock(t)} helper {what}: {state}. {short(said, 160) if len(units) < 40 or j >= min(len(units), 110) - 30 else ''}")
+        units = sorted([u for i2, f in flows.items() if mine[i2] for u in in_phases(f, mine[i2], short)] + [(h['start'], f"\"{h['title']}\"", h['state'], [h['id']], report(h, room)) for h in alone] + [(h['start'], f"\"{h['title']}\" of the group \"{flows[f]['title']}\"", h['state'], [h['id']], report(h, room)) for f, hs in mine.items() if 1 < len(hs) <= 24 for h in hs], key=lambda u: u[0])
+        for j, (t, what, state, who, said) in enumerate(units[-110:]): k = f's{i + 1}h{j + 1}'; ids[k] = dict(work=w['id'], helpers=who); out.append(f"[{k}] {clock(t)} helper {what}: {state}. {said if len(units) < 40 or j >= min(len(units), 110) - 30 else ''}")
         for j, g in enumerate(own_changes(store, w)): k = f's{i + 1}c{j + 1}'; ids[k] = kept(w, g); out.append(f"[{k}] {clock(g['first'])} {'' if g.get('agent') else 'it changed '}{', '.join(g['files'][:7])}: {'; '.join(short(t, 260 if g.get('agent') else 70) for t in dict.fromkeys(g['titles'][:1] + g['titles'][-2:]))}")
         say = final_words(w['last_say'], LAST if w['id'] in newest else 700)
         if out: texts.append(f"SESSION \"{name(w, b)}\", {clock(w['start'])} to {clock(w['last'])}, {w['decision']['state']}{', THIS ONE LEADS' if w is lead else ''}\n" + '\n'.join(out) + (f"\nits last words: {say}" if say else '') + ''.join(f"\nCHECKED: \"{x['title']}\" waits in a session of another project. It is no goal and no step of this one." for x in (say and store.need(w['id'], w['last_say']['n']) or {}).get('needs', []) if x.get('standing') == 'WAITS_ELSEWHERE'))

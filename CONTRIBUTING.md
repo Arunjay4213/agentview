@@ -40,6 +40,15 @@ sh tools/test.sh               # all, several at once
 sh tools/test.sh code names    # only these
 ```
 
+The tests use invented sessions and no model, so they cannot find a page that is wrong about real work.
+Before a release, and after a change to what the small model reads or is told, run this too:
+
+```sh
+python3 tools/replay.py        # does the page say about your own finished work what the agents said?
+```
+
+It asks your small model about 30 times. What it prints comes from your own sessions, so keep it to yourself.
+
 The tests need git and tmux.
 Those that press buttons in a real browser also need node and Chromium, see [tools/shot](tools/shot/README.md).
 Without it, these tests are skipped and say so.

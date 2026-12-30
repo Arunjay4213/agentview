@@ -66,22 +66,30 @@ def short(s, n):
 LEFT_OUT = ' [Agentview left out a part here. The message itself is complete] '
 LAST = 8000   # a last message as it is stored: its first 6000 letters and its last 1500, see said_() in records.py
 def gist(s, n):
-    """What an agent said, in at most n letters. A long message keeps its beginning and its end, because the result can stand in both, and says that the gap is ours: a message that just stops reads like work that is not finished."""
-    s = ' '.join((s or '').split()); n -= len(LEFT_OUT); return s if len(s) <= n + len(LEFT_OUT) else s[:n * 2 // 3] + LEFT_OUT + s[-(n - n * 2 // 3):]
+    """What somebody said, in at most n letters. A long message keeps its beginning and its end, because the result can stand in both, and says that the gap is ours: a message that just stops reads like work that is not finished. short() is for titles and for what is no result."""
+    s = ' '.join((s or '').split()); n -= len(LEFT_OUT); return s if len(s) <= n + len(LEFT_OUT) else s[:n * 2 // 3] + LEFT_OUT + s[-(n - n * 2 // 3):] if n > 200 else short(s, n + len(LEFT_OUT))
+def share(room, n, least):
+    """How many letters each of n messages gets. A few are shown whole, many in short."""
+    return max(least, min(LAST, room // max(1, n)))
 def final_words(say, n=LAST):
     """The last message of a session, which holds its result."""
     text, end = (say or {}).get('text') or '', (say or {}).get('end')
     if end: text = text[:-1]; i = text.rfind(end[:60]); text = text[:i] + end if i >= 0 else text + LEFT_OUT + end   # the two parts can overlap
     return gist(text, n)
 
-def line(e, key, last=None):
-    """last: the last message of the session. It is shown whole, the ones before it in short."""
+def report(h, n=LAST): return final_words(dict(text=h.get('said'), end=h.get('said_end')), n)   # the last words of a helper
+def newest(p):
+    """The last request and the last message of a session, which are shown whole: {number of the record: its text}."""
+    ask, say = p.get('last_ask'), p.get('last_say'); return {**({ask['n']: gist(ask['text'], LAST)} if ask and 'n' in ask else {}), **({say['n']: final_words(say)} if say else {})}
+
+def line(e, key, whole={}):
+    """whole: see newest(). What was said before is shown in short."""
     k = e['k']; head = f"[{key}] {clock(e['t'])} "
-    if k == R.ASK: return head + 'OWNER SAYS: ' + short(e['text'], 2500)
-    if k == R.PEER: return head + 'ANOTHER PROGRAM SAYS: ' + short(e['text'], 800)
-    if k == R.SAY: return head + 'AGENT SAYS: ' + (final_words(last) if last and last['n'] == e['n'] else gist(e['text'], 1800))
+    if k == R.ASK: return head + 'OWNER SAYS: ' + (whole.get(e['n']) or gist(e['text'], 2500))
+    if k == R.PEER: return head + 'ANOTHER PROGRAM SAYS: ' + gist(e['text'], 3000)
+    if k == R.SAY: return head + 'AGENT SAYS: ' + (whole.get(e['n']) or gist(e['text'], 1800))
     if k == R.THINK: return head + 'AGENT THINKS: ' + short(e['text'], 400)
-    if k == R.NOTE: return head + f"BACKGROUND WORK {e['status']}: {e['title']}. {short(e['text'], 1200)}"
+    if k == R.NOTE: return head + f"BACKGROUND WORK {e['status']}: {e['title']}. {gist(e['text'], 2500)}"
     if k == R.STOP: return head + 'OWNER STOPPED THE AGENT'
     if k == R.COMPACT: return head + 'THE CONVERSATION WAS SHORTENED: the agent lost detail'
     if k == R.ERROR: return head + 'CLAUDE ERROR: ' + short(e['text'], 200)
@@ -93,14 +101,14 @@ def line(e, key, last=None):
     if 'add' in e: out += f" (+{e['add']} -{e['rem']} lines{', new file' if e.get('created') else ''})"
     out += f" => {SAID.get(e['status'], e['status'])}" + (f" exit {e['exit']}" if e.get('exit') else '') + (f" after {(e['end'] - e['t']) // 60000} min" if e.get('end') and e['end'] - e['t'] > 120_000 else '')
     if e.get('out') and not reads_env(e['detail']) and e['tool'] not in ('Read', 'Edit', 'Write'): out += ' | output ends: ' + short(e['out'][-(700 if e['status'] == R.FAILED or e.get('check') else 500):], 700)
-    if e.get('text'): out += ' | returned: ' + short(e['text'], 900)
+    if e.get('text'): out += ' | returned: ' + gist(e['text'], 2500)
     return out
 
 SAID = {R.REJECTED: 'THE OWNER SAID NO. It never ran and changed nothing', R.BLOCKED: 'REFUSED by a permission rule. It never ran and changed nothing'}
 
-def helper_block(h, key, prompt):
+def helper_block(h, key, prompt, room=900):
     end = f", {h['state']} {clock(h['end'])}" if h.get('end') else f", {h['state']}, last active {clock(h['last'])}" + (f", now: {h['now']}" if h.get('now') else '')
-    return f"[{key}] HELPER AGENT \"{h['title']}\" started {clock(h['start'])}{end}\n    asked: {short(prompt, 700)}\n    last words: {short(h.get('said'), 900)}"
+    return f"[{key}] HELPER AGENT \"{h['title']}\" started {clock(h['start'])}{end}\n    asked: {gist(prompt, 700)}\n    last words: {report(h, room)}"
 
 # -- what the model is told ------------------------------------------------
 
@@ -110,7 +118,7 @@ Write to the owner as "you" and "your". Never write "the owner", and never their
 Say what things mean for the owner, not which tool did it. Name real things: files, features, numbers. Write the name of a file exactly as it stands in the records ("DONE.md"), never "the done file". When things wait for the owner, say which ones, never only how many. A sentence that could be about any project is useless.
 Facts only from the records. If the records do not say it, do not say it. An agent's own statement is a claim: write "it says ..." unless a command result proves it.
 Every item carries "src": the ids in [brackets] it comes from. Never write ids inside sentences. Never write a time of day inside sentences.
-Agents may act without asking. Only say "without your approval", "without asking" or "you did not ask" when your words or rules in these records said to ask first or not to do it. You see only a part of the records, and long outputs are shortened before you see them. So a missing record proves nothing: say "not seen in the records" instead of "was not done". And an output that is shortened here is no reason to call something unproven: if the check ran and worked, it is proven.
+Agents may act without asking. Only say "without your approval", "without asking" or "you did not ask" when your words or rules in these records said to ask first or not to do it. You see only a part of the records, and long outputs are shortened before you see them. So a missing record proves nothing: say "not seen in the records" instead of "was not done". And an output that is shortened here is no reason to call something unproven: if the check ran and worked, it is proven. Where a text was shortened for you stands "…" or "[Agentview left out a part here ...]". The text itself is complete, and the owner can read all of it: never write that an answer or a report is cut off, incomplete or unconfirmed for that reason, and never keep a step open for it.
 An agent often reads or repeats what other sessions, files or tests say. That did not happen in this work, and not at this time. Report it only if it is the result that was asked for, and say where it stands.
 When something is wrong somewhere, name the place: the file, the machine or the address that the records give.
 The test for everything you write: does it change what the owner would do, or what they believe about their work? If not, leave it out. An empty list is a good list. That an agent mentioned something is no reason to mention it.
@@ -182,10 +190,10 @@ LEDGER = _obj(['about', 'requests', 'concerns'],
 
 # What a question to the owner holds up. Only the first one is shown as a question of this session.
 STOPS_HERE, WAITS_ELSEWHERE, STOPS_NOTHING, SETTLED = 'STOPS_HERE', 'WAITS_ELSEWHERE', 'STOPS_NOTHING', 'SETTLED'
-NEED_RULES = 6   # notes that were made with older rules are made again. Change it with NEED
+NEED_RULES = 7   # notes that were made with older rules are made again. Change it with NEED
 def standing(x): return x.get('standing') or STOPS_HERE
 def waits(x): return x['kind'] != 'READY' and (standing(x) == STOPS_HERE or standing(x) == SETTLED and bool(x.get('decided')))   # decided: the words from another session that settle it. The session that asks has not heard them, so it still waits
-NEED = _obj(['needs'], needs={'type': 'array', 'description': 'everything that waits for the owner now: a question, a permission, a command only they can run, a finished thing they must review, a session that cannot go on by itself although it looks busy (its steps are refused, or it says that it waits but nothing can wake it). Most important first, 0 to 4. When several things have to be decided about one piece of work, make one item with "decisions", not several; a check that belongs to one of these decisions goes into its "depends" and is not an item. Work that is finished and that the owner asked for is READY, one item for one piece of work with everything to open in it, and never also a question about looking at it. A list to look at, such as known contradictions, belongs into that item. What the agent was told not to do, such as publishing, is a need only when the agent asks about it. The question with which the last message ends always gets an item, and its "standing" says whether anything waits for it. Not a need: something to watch or check sometime, a wait for other people, a choice the agent can make itself. Something else that the owner already answered or that was settled later is not a need', 'items': _obj(['kind', 'words', 'same_question', 'standing', 'session', 'settled_by', 'title', 'why', 'open', 'decisions', 'options', 'recommends', 'if_nothing', 'copy', 'src'],
+NEED = _obj(['needs'], needs={'type': 'array', 'description': 'everything that waits for the owner now: a question, a permission, a command only they can run, a finished thing they must review, a session that cannot go on by itself although it looks busy (its steps are refused, or it says that it waits but nothing can wake it). Most important first, 0 to 4. When several things have to be decided about one piece of work, make one item with "decisions", not several; a check that belongs to one of these decisions goes into its "depends" and is not an item. Work that is finished and that the owner asked for is READY, one item for one piece of work with everything to open in it, and never also a question about looking at it. A list to look at, such as known contradictions, belongs into that item. What the agent was told not to do, such as publishing, is a need only when the agent asks about it. The question with which the last message ends always gets an item, and its "standing" says whether anything waits for it. Not a need: something to watch or check sometime, a wait for other people, a choice the agent can make itself. The newest message of the agent counts more than its older ones: when it says that the owner has to do nothing now, or that the agent now does this itself or looks for a way to do it, then what an older message asked for is not a need. Something else that the owner already answered or that was settled later is not a need', 'items': _obj(['kind', 'words', 'same_question', 'standing', 'session', 'settled_by', 'title', 'why', 'open', 'decisions', 'options', 'recommends', 'if_nothing', 'copy', 'src'],
     kind=_enum('ANSWER: a question to answer. ALLOW: a permission request. DO: something only the owner can do outside this page, such as a login. Never use DO for reading or judging. READY: something the owner asked for is finished and can be looked at, and nothing waits for an answer', 'ANSWER', 'ALLOW', 'DO', 'READY'),
     words=_s('for ANSWER, ALLOW and DO: the words with which the agent asks the owner for this, or says that it waits for this or needs this, under 25 words, copied exactly from its messages. The words of the owner do not count, and that work is unfinished is no question. Empty when the agent never said it: then it is not a need, unless its steps are refused'),
     same_question=_s('the id [q..] of the question in the list QUESTIONS OF OTHER SESSIONS that this item is about, also when this session tells it in other words, names only a part of it, recommends an answer or offers to pass the answer on. Empty when no question in that list is about the same decision'),
@@ -229,9 +237,9 @@ def holds(text, words):
 class Notes:
     """The view of one piece of work that the model gets. Short ids (r12, h3) stand for records and helpers."""
     def __init__(self, picture, events, rules=''):
-        self.p, self.rules, self.keys, self.main, self.helpers = picture, rules, {}, [], []
+        self.p, self.rules, self.keys, self.main, self.helpers = picture, rules, {}, [], []; whole = newest(picture)
         for e in events:
-            key = f"r{e['n']}"; t = line(e, key, picture.get('last_say'))
+            key = f"r{e['n']}"; t = line(e, key, whole)
             if t: self.keys[key] = e; self.main.append((e, t))
         for i, h in enumerate(sorted(picture['helpers'], key=lambda h: (h['start'], h['id']))): h['key'] = f'h{i + 1}'; self.keys[h['key']] = h; self.helpers.append(h)
         self.kids = {}
@@ -269,28 +277,29 @@ class Notes:
         out = []
         for k in self.kids.get(i, []): out += [k] + self._under(k['id'])
         return out
-    def _team(self, h):
+    def _team(self, h, room=900):
         """A leading helper with a short view of its own helpers."""
-        kids = self._under(h['id']); out = helper_block(h, h['key'], h['asked'])
+        kids = self._under(h['id']); out = helper_block(h, h['key'], h['asked'], room)
         if kids:
             n = {}; [n.__setitem__(k['state'], n.get(k['state'], 0) + 1) for k in kids]; run = [k for k in kids if k['state'] in ('RUNNING', 'WAITING')]; end = [k for k in kids if k not in run]
             out += f"\n    its {len(kids)} own helpers: " + ', '.join(f'{v} {k}' for k, v in n.items())
             for k in run[-6:]: out += f"\n    [{k['key']}] {k['state']} since {clock(k['start'])}: {short(k['title'], 80)}. {short(k.get('said'), 160)}"
-            for k in end[-6:]: out += f"\n    [{k['key']}] {k['state']} {clock(k['end'] or k['last'])}: {short(k['title'], 80)}. {short(k.get('said'), 320)}"
+            for k in end[-6:]: out += f"\n    [{k['key']}] {k['state']} {clock(k['end'] or k['last'])}: {short(k['title'], 80)}. {report(k, 500)}"
         return out
     def _flow(self, f):
         kids = self.kids.get(f['id'], []); done = [k for k in kids if k['state'] == 'FINISHED']
-        return f"WORKFLOW \"{f['title']}\" {f['state']}, started {clock(f['start'])}: {f['done']} of {f['started']} started helpers finished" + ''.join(f"\n    [{k['key']}] {k['state']}: {short(k['title'], 80)}. {short(k.get('said'), 260)}" for k in kids[-10:])
+        return f"WORKFLOW \"{f['title']}\" {f['state']}, started {clock(f['start'])}: {f['done']} of {f['started']} started helpers finished" + ''.join(f"\n    [{k['key']}] {k['state']}: {short(k['title'], 80)}. {report(k, 500)}" for k in kids[-10:])
     def _helpers(self, since, until=None, limit=24_000):
         """The teams that worked between two times, running ones first."""
         tops = [h for h in self.kids.get('', []) if h['start'] <= (until or 9e15) and max([h['last']] + [k['last'] for k in self._under(h['id'])]) >= since]
         live = lambda h: h['state'] in ('RUNNING', 'WAITING') or any(k['state'] == 'RUNNING' for k in self._under(h['id']))
         tops.sort(key=lambda h: (not live(h), -h['last'])); out, n = [], 0
-        for t in [self._flow(f) for f in self.p['workflows'] if f['state'] == 'RUNNING' or any(k['last'] >= since for k in self.kids.get(f['id'], []))] + [self._team(h) for h in tops]:
+        teams = [self._flow(f) for f in self.p['workflows'] if f['state'] == 'RUNNING' or any(k['last'] >= since for k in self.kids.get(f['id'], []))]; room = share(limit - sum(map(len, teams)) - sum(1000 + 600 * min(12, len(self._under(h['id']))) for h in tops), len(tops), 900)   # beside its last words, a helper has its name, its order and its own helpers
+        for t in teams + [self._team(h, room) for h in tops]:
             if n + len(t) > limit: out.append('(more helpers left out)'); break
             out.append(t); n += len(t)
         return '\n'.join(out) or '(none)'
-    def _intro(self, size=5000): return f"FOLDER: {self.p['folder']}\nRULES THE OWNER WROTE FOR AGENTS:\n{short(self.rules, size) or '(none)'}\n"
+    def _intro(self, size=5000): return f"FOLDER: {self.p['folder']}\nRULES THE OWNER WROTE FOR AGENTS:\n{gist(self.rules, size) or '(none)'}\n"
 
     def stretch(self, model, stretch, noted=()):
         d = model(VOICE, redact(self._intro() + '\nALREADY NOTED:\n' + ('\n'.join(f'- {m["headline"]}' for m in noted) or '(nothing)') + '\n\nNEW RECORDS:\n' + '\n'.join(t for _, t in stretch) + '\n\nHELPERS ACTIVE THEN:\n' + self._helpers(stretch[0][0]['t'], stretch[-1][0]['t'], 10_000) + '\n\nNote the turning points.'), STRETCH)
@@ -311,12 +320,12 @@ class Notes:
             out.append((e, t)); n += len(t)
         return out[::-1] or self.main[-1:]
     def _asks(self, size):
-        g = self.p.get('goal'); goal = f"WHAT {g['file']} SAYS, the file that the first message points to:\n{short(g['text'], 2500)}\n\n" if g else ''
-        a = '\n'.join(t for e, t in self.main if e['k'] == R.ASK and e.get('via') != 'AUTO'); return goal + (a if len(a) <= size else a[:size // 4] + ' [...] ' + a[-size * 3 // 4:])
+        g = self.p.get('goal'); goal = f"WHAT {g['file']} SAYS, the file that the first message points to:\n{gist(g['text'], 2500)}\n\n" if g else ''
+        l = [t for e, t in self.main if e['k'] == R.ASK and e.get('via') != 'AUTO']; a = '\n'.join(l); size += len(l[-1]) if l else 0; return goal + (a if len(a) <= size else a[:size // 4] + LEFT_OUT + a[-size * 3 // 4:])   # the last request does not take the place of the others
     def _noted(self, noted, n=30): return '\n'.join(f"- {clock(m['t'])} {m['kind']} {m['headline']} {short(m['did'], 160)}" for m in noted[-n:]) or '(nothing)'
 
     def board(self, model, old, noted, facts):
-        new = self._since(old['upto'] if old else 0, 14_000 + LAST); past = '(none yet)'
+        new = self._since(old['upto'] if old else 0, 20_000 + LAST); past = '(none yet)'
         if old: past = json.dumps(dict(title=old['title'], headline=old['headline'], threads=[dict({k: x[k] for k in ('name', 'you_get', 'status', 'next', 'steps')}, settled=x['settled']['text'], now=x['now']['text'], risk=x['risk']['text'], helpers=[self.name(h) for h in x['helpers']]) for x in old['threads']]), ensure_ascii=False)
         d = model(VOICE, redact(self._intro(1500) + f"\nEXACT FACTS FROM CODE (these are true): {facts}\n\nTHE OWNER SAID:\n{self._asks(6000)}\n\nYOUR LAST DESCRIPTION:\n{past}\n\nNOTED BEFORE:\n{self._noted(noted[-12:])}\n\nHELPERS:\n{self._helpers(new[0][0]['t'] if old and new else 0)}\n\nNEWEST RECORDS OF THE MAIN AGENT:\n"
             + '\n'.join(t for _, t in new) + '\n\nDescribe where each thing stands now.'), BOARD)
@@ -328,7 +337,7 @@ class Notes:
         return d
 
     def ledger(self, model, old, noted, facts):
-        new = self._since(old['upto'] if old else 0, STRETCH_CHARS)
+        new = self._since(old['upto'] if old else 0, STRETCH_CHARS + LAST)
         past = dict(about=old['about'], requests=[dict(x, src=[f"r{y['n']}" if 'n' in y else self.name(y['agent']) for y in x['src']]) for x in old['requests']], concerns=[x['text'] for x in old['concerns']]) if old else '(none yet)'
         d = model(VOICE, redact(self._intro(5000) + f"\nEXACT FACTS FROM CODE (these are true): {facts}\n\nEVERYTHING THE OWNER SAID:\n{self._asks(12_000)}\n\nYOUR LAST DESCRIPTION:\n{json.dumps(past, ensure_ascii=False)}\n\nNOTED BEFORE:\n{self._noted(noted, 150)}\n\nHELPERS:\n{self._helpers(new[0][0]['t'] if old and new else 0)}\n\nNEW RECORDS:\n"
             + '\n'.join(t for _, t in new) + '\n\nYou see only the newest records in full. For older work rely on what was noted before.\nDescribe where each request of the owner stands, and what the owner should worry about.'), LEDGER)
@@ -337,7 +346,7 @@ class Notes:
 
     def need(self, model, facts, later='', files='', others=(), theirs=(), heard={}):
         """others: [(id, words, name)] of the open sessions that its last message may speak of. theirs: [(id, words, name, back)] of what other open sessions ask the owner themselves: a report about it is no second question. name: finds the name by which this session would call the other one, or None. back: the other one tells about this session. heard: {id [o..]: dict(work, by, said, t)} of what was said in other sessions."""
-        recent = '\n'.join(t for _, t in self.main[-25:])[-14_000 - LAST:]; asks = self._asks(4000)
+        recent = '\n'.join(t for _, t in self.main[-25:])[-20_000 - LAST:]; asks = self._asks(4000)
         d = model(VOICE, redact(self._intro(1500) + f'\nTHE OWNER SAID:\n{asks}\n\nNEWEST RECORDS:\n{recent}\n\nWHAT IS OPEN NOW: {facts}\n\n{later}{files}' + ('OPEN SESSIONS THAT THE LAST MESSAGE MAY SPEAK OF. They are here only so that you can give their id. Never write an item about them that the last message does not contain:\n' + '\n'.join(f'[w{i + 1}] {t}' for i, (_, t, _) in enumerate(others)) + '\n\n' if others else '') + ('QUESTIONS OF OTHER SESSIONS. The owner sees each of them already, and answers it there:\n' + '\n'.join(f'[q{i + 1}] {t}' for i, (_, t, *_) in enumerate(theirs)) + '\n\n' if theirs else '') + 'What waits for the owner?'), NEED)
         self.foreign(d['needs'], theirs)
         other = lambda x: x['kind'] != 'READY' and (x['standing'] == WAITS_ELSEWHERE or bool(x.get('same_question'))); fits = lambda x: likeness(x['title'], x['words']); d['needs'] = [x for x in d['needs'] if not (other(x) and x['words'] and any(y is not x and y['words'] == x['words'] and (not other(y) or fits(y) > .5 and not fits(x)) for y in d['needs']))]   # the same words are not two questions, one of them for somebody else. The one that they tell about stays
@@ -426,5 +435,5 @@ def sort_changes(model, note, lines, of, asked):
 def tasks(model, old, sessions, rules=''):
     """The main tasks of a project, over all its sessions. `sessions`: [(text with ids in brackets)]. Who did what comes from the ids, the model only groups and names."""
     keep = dict(name=old['name'], tasks=[dict(name=t['name'], outcome=t['outcome'], state=t['state'], steps=[(x['name'], x['state']) for x in t['steps']]) for t in old['tasks']]) if old else '(none yet)'
-    return model(VOICE.replace('Every item carries "src": the ids in [brackets] it comes from. ', ''), redact(f"YOUR LAST LIST:\n{json.dumps(keep, ensure_ascii=False)}\n\nTHE SESSIONS OF THIS PROJECT, oldest first. [..r..] is a request of the owner, [..p..] a part of the work, [..h..] a helper or a group of helpers (when a group served several goals, name its single helpers and not the group), [..c..] files that the main agent changed itself:\n\n" + '\n\n'.join(sessions)[-80_000:]
+    return model(VOICE.replace('Every item carries "src": the ids in [brackets] it comes from. ', ''), redact(f"YOUR LAST LIST:\n{json.dumps(keep, ensure_ascii=False)}\n\nTHE SESSIONS OF THIS PROJECT, oldest first. [..r..] is a request of the owner, [..p..] a part of the work, [..h..] a helper or a group of helpers (when a group served several goals, name its single helpers and not the group), [..c..] files that the main agent changed itself:\n\n" + '\n\n'.join(sessions)[-120_000:]
         + '\n\nWhich goals does the owner have in this project? A goal can span several sessions and days, and one session can serve several goals. Corrections, questions and small wishes belong to the goal that they are about. Work that a session did to reach a goal, such as research, tests, checks or a report about it, is a step and not a goal of its own. When a session only tells the owner what waits in another project, that is no goal of this project. What you do not find here can still have happened in another window: never say that something was not merged, not released or not published, or that a try was lost, only because no record shows it. Never write about the records either, such as "not in the records": say what is known and leave out the rest. "My" in the words of a session is the agent\'s: "my folder" is the folder of the agent and not of the owner.'), TASKS)

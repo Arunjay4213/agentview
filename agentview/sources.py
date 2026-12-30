@@ -222,7 +222,7 @@ class Work:
             if told: st = state.FINISHED
             out[aid] = dict(id=aid, title=cut(name(aid, m), 200), parent=m.get('parentAgentId') or '', run=a['run'], phase=m.get('workflowPhase'), start=s['first'], since=s['woken'] or s['first'], orders=s['orders'], last=s['last'], state=st,
                             end=(said['t'] if told else s['turn_ended']) if st == state.FINISHED else s['last'] if st in (state.STOPPED, state.FAILED, state.LOST) else None,
-                            calls=s['calls'], failed=s['failed'], now=next((c['title'] for c in reversed(list(s['open'].values()))), None), said=st == state.FINISHED and s.get('gave') or (s['last_say'] or {}).get('text'), asked=(s['prompt'] or given.get(m.get('toolUseId')) or '')[:1500], order=s['prompt'], tip=s['n'], background=len(s['background']))
+                            calls=s['calls'], failed=s['failed'], now=next((c['title'] for c in reversed(list(s['open'].values()))), None), said=st == state.FINISHED and s.get('gave') or (s['last_say'] or {}).get('text'), said_end=None if st == state.FINISHED and s.get('gave') else (s['last_say'] or {}).get('end'), asked=(s['prompt'] or given.get(m.get('toolUseId')) or '')[:1500], order=s['prompt'], tip=s['n'], background=len(s['background']))
         for h in out.values():   # who started whom is a tree. A ring in the files is cut here, because others go up in it
             seen, up = {h['id']}, h['parent']
             while up in out and up not in seen: seen.add(up); up = out[up]['parent']

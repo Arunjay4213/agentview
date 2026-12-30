@@ -3,6 +3,7 @@ import base64, json, os, struct, sys, time, uuid, zlib
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from agentview.sources import process_start
 
+os.environ.setdefault('AGENTVIEW_OPEN_LOG', os.devnull)   # a test never opens the real browser of the person who runs it
 NOW = int(time.time() * 1000); MIN = 60_000
 def iso(t): return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(t / 1000)) + f'.{t % 1000:03d}Z'
 

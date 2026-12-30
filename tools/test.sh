@@ -7,7 +7,8 @@ set -u
 cd "$(dirname "$0")/.."
 export PYTHON="${PYTHON:-python3}" PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$HOME/.cache"   # some tests need a folder outside of /tmp, because the program treats /tmp as a place for things to throw away
-OUT=$(mktemp -d); export OUT; trap 'rm -rf "$OUT"' EXIT
+OUT=$(mktemp -d); export OUT; export AGENTVIEW_OPEN_LOG="${AGENTVIEW_OPEN_LOG:-/dev/null}"   # no test opens your real browser
+trap 'rm -rf "$OUT"' EXIT
 [ $# -gt 0 ] || set -- $(ls tests/test_*.py | sed 's|tests/test_||; s|\.py$||')
 for t in "$@"; do [ -f "tests/test_$t.py" ] || { echo "There is no test $t. The names are in tests/, without test_ and .py."; exit 2; }; done
 printf '%s\n' "$@" | xargs -P "${JOBS:-6}" -n 1 sh -c '

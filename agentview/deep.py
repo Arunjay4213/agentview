@@ -7,7 +7,7 @@ import time
 
 from . import records as R
 from . import state as S
-from .mind import VOICE, ModelError, Notes, _basis, _obj, _s, _src, clock, line, short
+from .mind import LAST, VOICE, ModelError, Notes, _basis, _obj, _s, _src, clock, gist, line, newest, share, short
 from .redact import MARK, redact, redact_all
 from .private import closed
 
@@ -141,9 +141,10 @@ def ask(store, model, works, question, sid=None, habits='', page=''):
         s = sid if sid else w['id']; found = search(store, s, words, since, 50 if sid else max(8, 70 // len(picks)))
         if sid: found += store.events(w['id'], agent=sid.partition('/')[2], limit=15)
         new = {(e['agent'], e['n']): e for e in found}
+        whole = newest(w); room = share(40_000, len(new) * len(picks), 1500)
         for e in sorted(new.values(), key=lambda e: e['t']):
-            k = f'e{len(keys) + 1}'; t = line(e, k)
-            if t: keys[k] = (w['id'], e); parts.append((e['t'], (f"({short(next((h['title'] for h in w['helpers'] if h['id'] == e['agent']), 'helper'), 40)}) " if e['agent'] else '') + short(t, 1500)))
+            k = f'e{len(keys) + 1}'; t = line(e, k, {} if e['agent'] else whole)
+            if t: keys[k] = (w['id'], e); parts.append((e['t'], (f"({short(next((h['title'] for h in w['helpers'] if h['id'] == e['agent']), 'helper'), 40)}) " if e['agent'] else '') + gist(t, room if e['agent'] or e['n'] not in whole else LAST + 100)))
         for m in store.moments(s, 60): k = f'm{m["id"]}'; keys[k] = (s, m); parts.append((m['t'], f"[{k}] {clock(m['t'])} NOTED: {m['headline']} {m['did']}"))
     text = ''; parts.sort()
     for _, t in parts: text += t + '\n'

@@ -203,21 +203,21 @@ class Work:
     def folder(self): return self.main.left or self.main.fold.s['cwd']
     def folds(self): return [self.main.fold] + [a['tail'].fold for a in self.agents.values()]
 
-    def helpers(self, alive):
-        """Every helper agent with its state. A parent that finished while its own helpers run is WAITING."""
+    def helpers(self, alive, began=0):
+        """Every helper agent with its state. A parent that finished while its own helpers run is WAITING. began: when the program of the session began. What ran in the program before it does not run any more."""
         notes = self.store.notes(self.id); out = {}; stopped = {k for f in self.folds() for k in f.s['stopped']}; given = {k: v for f in self.folds() for k, v in f.s['given'].items()}
         started, jobs, called = ({k: v for f in self.folds() for k, v in f.s[x].items()} for x in ('started', 'jobs', 'called'))
         name = lambda aid, m: m.get('description') or (started.get(aid) or {}).get('title') or jobs.get(m.get('toolUseId')) or jobs.get(called.get(aid)) or NAMELESS   # its own file can be missing: then the call that started it, or the notice of its end, which names that call
         for aid, a in self.agents.items():
             s, m = a['tail'].fold.s, a['meta']
             if not s['first']: continue
-            n = notes.get(aid)
+            n = notes.get(aid); here_ = alive and s['last'] >= began - 60_000
             if s['ended_by'] in ('OWNER', 'PARENT'): st = state.STOPPED
-            elif s['ended_by'] == 'ERROR': st = state.FAILED if not alive or (n and n['status'] == 'FAILED') else state.RUNNING
+            elif s['ended_by'] == 'ERROR': st = state.FAILED if not here_ or (n and n['status'] == 'FAILED') else state.RUNNING
             elif s['turn_ended']: st = state.WAITING if alive and s['background'] and n and n['status'] == 'WAITING' else state.FINISHED
             elif n and n['t'] >= (s['last'] or 0) and n['status'] in ('FAILED', 'STOPPED', 'FINISHED'): st = n['status']
             elif aid in stopped: st = state.STOPPED
-            else: st = state.RUNNING if alive else state.LOST
+            else: st = state.RUNNING if here_ else state.LOST
             said = s['last_say']; told = st == state.LOST and said and (s['turn'] or 0) > said['t'] and not s['open'] and not self.store.rows("select 1 from event where sid=? and agent=? and n>? and k='CALL' limit 1", self.id, aid, said['n'])   # it had finished. When its session opens again, a notice about a background command lands in its file, and nobody answers that
             if told: st = state.FINISHED
             out[aid] = dict(id=aid, title=cut(name(aid, m), 200), parent=m.get('parentAgentId') or '', run=a['run'], phase=m.get('workflowPhase'), start=s['first'], since=s['woken'] or s['first'], orders=s['orders'], last=s['last'], state=st,
@@ -272,9 +272,8 @@ class Work:
 
     def picture(self, now, live, alive, check_processes=False):
         """Everything exact about this piece of work."""
-        s = self.main.fold.s; helpers = self.helpers(alive); flows = self.workflows(helpers, alive)
+        started = (live or {}).get('startedAt') or 0; s = self.main.fold.s; helpers = self.helpers(alive, started); flows = self.workflows(helpers, alive)
         running = [h for h in helpers.values() if h['state'] == state.RUNNING]
-        started = (live or {}).get('startedAt') or 0
         commands = [dict(id=k, **b) for k, b in s['background'].items() if alive and k not in self.agents and b['t'] >= started - 60_000]
         if commands and check_processes and shells_of(live['pid']) == 0: commands = []   # their end was never written down
         last = max([s['last'] or 0] + [h['last'] or 0 for h in helpers.values()]); strange = s.get('strange', 0)
@@ -285,7 +284,7 @@ class Work:
         asking = self.asking(d)
         named = s['named'] or ((live or {}).get('name') if (live or {}).get('nameSource') == 'user' else None)
         return dict(id=self.id, continued=s.get('continued'), alive=bool(alive), project=projects.of_folder(s['cwd']), asking=asking, started_by=self.started_by, named=named, goal=s['goal'], first_ask=s['first_ask'], title=s['title'] or ((live or {}).get('name') if (live or {}).get('nameSource') != 'derived' else None), window=(live or {}).get('name'), tmux=(live or {}).get('tmux'), pid=(live or {}).get('pid'), proc=(live or {}).get('procStart'), refused=s['refused'], folder=s['cwd'] or (live or {}).get('cwd'), version=s['version'],
-                    decision=d, start=s['first'], last=last, own_last=s['last'], turn=s['turn'], turn_ended=s['turn_ended'], last_ask=s['last_ask'], last_say=s['last_say'], asks=s['asks'], auto=s['auto'], error=s.get('error') if s['ended_by'] == 'ERROR' else None, lost=lost,
+                    decision=d, start=s['first'], last=last, own_last=s['last'], turn=s['ran_at'] if d['state'] == state.WORKING and s['turn_ended'] and s.get('ran_at', 0) > s['turn_ended'] else s['turn'], turn_ended=s['turn_ended'], last_ask=s['last_ask'], last_say=s['last_say'], asks=s['asks'], auto=s['auto'], error=s.get('error') if s['ended_by'] == 'ERROR' else None, lost=lost,
                     open=[{k: c.get(k) for k in ('n', 't', 'tool', 'title', 'detail', 'questions', 'plan')} for c in s['open'].values()], commands=commands,
                     helpers=list(helpers.values()), workflows=flows, tasks=self.tasks(), files=s['files'], test=s['test'], tip=s['n'], calls=s['calls'], failed=s['failed'], by_program=(s['entrypoint'] or '').startswith('sdk'), mode=s['mode'], model=s['model'],
                     unknown=s['unknown'], strange=strange, bad=s['bad'], rev=self.version)

@@ -28,6 +28,17 @@ o = session('owner'); o.ask(at(300), 'Paint the wall.'); o.w(at(200), 'queue-ope
 # a subagent that had finished gets another order
 h = helper(s, 'a1', dict(description='Look at the paint', toolUseId='t1')); h.ask(at(280), 'Look at the paint.'); h.say(at(273), 'It is wet.'); h.w(at(203), 'user', isMeta=True, origin=dict(kind='coordinator'), message=dict(role='user', content='The coordinator sent a message while you were working:\nLook again.')); h.say(at(200), 'It is dry.')
 once = helper(s, 'a2', dict(description='Buy paint', toolUseId='t2')); once.ask(at(280), 'Buy paint.'); once.w(at(279), 'user', isMeta=True, origin=dict(kind='coordinator'), message=dict(role='user', content='Buy green paint.')); once.say(at(273), 'Bought.')
+# a command in the shell of a session that rested, and what Claude says about it. The work began with the command
+c1, c2 = session('shell'), session('menu')
+for c, words in ((c1, '<bash-input>ls</bash-input>'), (c2, '<command-name>/model</command-name>\n<command-message>model</command-message>')): c.ask(at(300), 'Paint the door.'); c.say(at(290), 'Painted.'); c.w(at(190), 'user', message=dict(role='user', content=words))
+c1.say(at(189), 'One file.')
+# subagents that end by handing their result back, as newer ones do. The notice of their end can be a moment older than their last record, and after another order it has the same words
+def hands(h, t, text): h.tool(t, t + 5, 'SubagentHandback', out='{"success":true}', message=text)
+def notice(t, id, title): s.w(t, 'user', origin=dict(kind='task-notification'), message=dict(role='user', content=f'<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>{s.k}</tool-use-id>\n<status>completed</status>\n<summary>Agent "{title}" finished</summary>\n</task-notification>'))
+s.tool(at(288), at(288) + 9, 'Agent', description='Oil the gate', prompt='x', run_in_background=True); g = helper(s, 'g1', dict(description='Oil the gate', toolUseId=s.k)); g.ask(at(287), 'Oil the gate.'); hands(g, at(286), 'It is oiled.'); notice(at(286), 'g1', 'Oil the gate')
+s.tool(at(260), at(260) + 9, 'SendMessage', to='g1', message='Oil it again.'); g.w(at(260) + 20, 'user', isMeta=True, origin=dict(kind='coordinator'), message=dict(role='user', content='Oil it again.')); hands(g, at(255), 'Oiled twice.'); notice(at(255), 'g1', 'Oil the gate')
+g2 = helper(s, 'g2', dict(description='Fix the lock', toolUseId='t9')); g2.ask(at(193), 'Fix the lock.'); hands(g2, at(192), 'One more thing.'); g2.tool(at(191), None, 'Bash', command='lock --test')   # it goes on after that
+early = helper(s, 'g3', dict(description='Count the keys', toolUseId='t8')); early.ask(NOW - 30 * 60 * MIN, 'Count the keys.'); early.tool(NOW - 30 * 60 * MIN + 9, None, 'Bash', command='keys --count')   # the session was closed in the middle of it, and opened again
 # subagents whose file about them is missing, or says little
 for i, (id, title, meta) in enumerate([('b1', 'Sand the wood', None), ('b2', 'Count the nails', dict(agentType='general-purpose')), ('b3', None, None), ('b4', None, None)]):
     if title:
@@ -36,12 +47,12 @@ for i, (id, title, meta) in enumerate([('b1', 'Sand the wood', None), ('b2', 'Co
         if id == 'b1': s.tool(at(269), None, 'SendMessage', to='b1', message='Sand it once more.'); s.w(at(268), 'user', origin=dict(kind='task-notification'), message=dict(role='user', content=f'<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>{s.k}</tool-use-id>\n<status>completed</status>\n<summary>Agent completed</summary>\n</task-notification>'))   # its second end names the message and not the call that started it
     x = helper(s, id, meta); x.ask(at(280), f'Do {id}.'); x.say(at(275), 'Done.')
 s.w(at(189), 'system', subtype='turn_duration', durationMs=5)
-for x in (s, o): live(root, x, name='', source='auto')
+for x in (s, o, c1, c2): live(root, x, name='', source='auto')
 store = Store(); store.set('looked', at(900)); app = App(Home(root, store=store), store, '', opener=False); app.tick(); app.tick(); by = {w['id']: w for w in app.works}; w, v = by[s.id], by[o.id]
 talk = lambda x: [(e['via'], e['text']) for e in store.events(x.id) if e['k'] == 'ASK']
 want('the timer is not the owner', (talk(s), w['last_ask']['text']), ([('TYPED', 'Paint the fence.'), ('AUTO', 'Check on the fence.')], 'Paint the fence.')); want('the owner is', (talk(o), v['last_ask']['text']), ([('TYPED', 'Paint the wall.'), ('QUEUED', 'Use green.')], 'Use green.'))
 want('shortened while it rests is no work', w['last'], at(189)); hs = {h['id']: h for h in w['helpers']}
-want('a second order', [(h['start'], h['since'], h['orders'], h['end']) for h in (hs['a1'], hs['a2'])], [(at(280), at(203), 2, at(200)), (at(280), at(280), 1, at(273))])
+want('work on a command begins with it', [(by[c.id]['turn'], by[c.id]['decision']['state']) for c in (c1, c2)], [(at(190), 'YOUR_TURN'), (at(300), 'YOUR_TURN')]); want('the end of subagents', [(i, hs[i]['state'], hs[i]['orders']) for i in ('g1', 'g2', 'g3')], [('g1', 'FINISHED', 2), ('g2', 'RUNNING', 1), ('g3', 'LOST', 1)]); want('a second order', [(h['start'], h['since'], h['orders'], h['end']) for h in (hs['a1'], hs['a2'])], [(at(280), at(203), 2, at(200)), (at(280), at(280), 1, at(273))])
 want('names from the call, and none that is made up', [hs[i]['title'] for i in ('b1', 'b2', 'b3', 'b4')], ['Sand the wood', 'Count the nails', 'Subagent without a name', 'Subagent without a name'])
 page = next(p for p in json.loads(app.body)['projects'] if s.id in p['works']); page = app.project(dict(pid=page['pid'])); want('the page gets it', [(page['agents'][i]['since'], page['agents'][i]['orders']) for i in page['agents'] if i.endswith('a1')], [(at(203), 2)])
 

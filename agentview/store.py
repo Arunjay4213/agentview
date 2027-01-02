@@ -36,7 +36,7 @@ create table if not exists picture(machine text, sid text, body text, primary ke
 create table if not exists kv(k text primary key, v text) without rowid;
 create table if not exists act(id integer primary key, t integer, kind text, body text);
 """
-VERSION = '20'   # a change here throws away what can be read again from the records
+VERSION = '21'   # a change here throws away what can be read again from the records
 
 class NotThere(KeyError):
     """The page asks for something that does not exist, or does not exist any more. Every other KeyError is a fault of the program."""

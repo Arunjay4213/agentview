@@ -295,6 +295,7 @@ class Fold:
         if r.get('isApiErrorMessage'):
             self.emit(ERROR, t, text=cut(text_of(content), 400), error=r.get('error')); s['ended_by'] = 'ERROR'; s['error'] = known(r.get('error'), word) or 'unknown'; return
         if isinstance(content, str): content = [{'type': 'text', 'text': content}]
+        if s['turn_ended'] and s.get('ran_at', 0) > s['turn_ended']: s['turn'] = s['ran_at']   # it answers to a command, so a new turn began with that
         s['turn_ended'] = None; s['ended_by'] = None
         for b in content or []:
             if b.get('type') == 'thinking' and len(b.get('thinking') or '') > 20: self.emit(THINK, t, text=cut(b['thinking'].strip(), 700))
@@ -363,6 +364,7 @@ class Fold:
             return
         if not self.agent and self.command(text, t):
             if text.startswith('<command-message>') or origin == 'human' and not r.get('isMeta'): self.begin_turn(t)   # a command that is a prompt, such as one of a skill: Claude works on it
+            else: s['ran_at'] = t   # Claude may say something about it, or not: see assistant()
             return
         if self.agent and s['prompt'] is None and (m := HARNESS.match(text)):   # first the request of the owner, for all helpers the same, then what this one has to do
             self.begin_turn(t); s['relayed'] = True   # these words carry the time at which the whole workflow began. The helper began with its first own record
@@ -437,9 +439,9 @@ class Fold:
         if not tid: return
         m = re.search(r'exit code (\d+)', summary)
         waiting = 'waiting on its own background work' in summary or 'background work of its own still running' in text
-        key = redact(f'{tid}:{status}:{summary[:80]}')
+        call = tag('tool-use-id', text); key = redact(f'{tid}:{status}:{call}:{summary[:80]}')   # after another order the same words come again, and only the call is another one
         if s.get('last_note') == key: return
-        s['last_note'] = key; call = tag('tool-use-id', text)
+        s['last_note'] = key
         if call in s['jobs']: s['called'][tid] = call   # after a second order the notice names the call that sent it, and that one has no name
         s['background'].pop(tid, None)
         self.emit(NOTE, t, task=tid, status='WAITING' if waiting else {'completed': 'FINISHED', 'failed': 'FAILED', 'killed': 'STOPPED', 'stopped': 'STOPPED'}.get(status, status.upper() or 'UPDATE'),
@@ -483,7 +485,7 @@ class Fold:
             e.update(add=add, rem=rem, created=created, file=f)
         if name in ('TaskStop', 'KillShell') and not err:
             tid = d.get('task_id') or d.get('shell_id'); s['stopped'][str(tid)] = t; s['background'].pop(tid, None)
-        if name == 'StructuredOutput' and not err: s['turn_ended'] = t; s['ended_by'] = 'AGENT'   # a workflow helper ends with this, not with a last message
+        if name in ('StructuredOutput', 'SubagentHandback') and not err: s['turn_ended'] = t; s['ended_by'] = 'AGENT'   # a helper ends with this, not with a last message. When it does more after it, that begins its turn again
         if name == 'AskUserQuestion': e['answers'] = redact_all(d.get('answers'))
         if name == 'TaskCreate' and not err:
             m = re.search(r'#?(\d+)', out); tk = (d.get('task') or {}).get('id') or (m and m.group(1)); s['tasks'][str(tk)] = 'pending'

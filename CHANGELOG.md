@@ -10,6 +10,9 @@ Repaired:
 - A finished task could vanish into the next task of the same session.
 - "Needs you" kept a request that the agent had taken back in its newest message.
 - "Next: ..." is no longer shown when all sessions of a project rest, because then nobody does it.
+- A project said that it works, or waits for a subagent, after that subagent had ended. Newer versions of Claude Code end a subagent in another way, and a second end of the same subagent was not counted.
+- A subagent that was cut off when its session closed does not count as running after the session is opened again.
+- After a command such as `! ls`, "Working for" counts from that command and not from the message before it.
 
 New:
 

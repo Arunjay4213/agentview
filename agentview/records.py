@@ -28,6 +28,7 @@ TURN_END = 'TURN_END'
 COMPACT = 'COMPACT'      # the conversation was shortened, the agent lost detail
 ERROR = 'ERROR'          # Claude itself could not answer (limits, network)
 RECAP = 'RECAP'          # Claude Code's own recap
+COMMAND = 'COMMAND'      # a command of Claude Code that the owner ran ("/model", "! git status"). `out` is what it printed
 
 # How a tool call went
 RUNNING, OK, FAILED, STOPPED, BACKGROUND = 'RUNNING', 'OK', 'FAILED', 'STOPPED', 'BACKGROUND'
@@ -138,6 +139,7 @@ def text_of(content):
     if not isinstance(content, list): return ''
     return '\n'.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text')
 
+TERMINAL = re.compile(r'\x1b\[[\d;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)')   # colors and the like, which only a terminal understands
 def tag(name, s):
     m = re.search(f'<{name}>(.*?)</{name}>', s, re.S)
     return html.unescape(m.group(1).strip()) if m else ''
@@ -332,6 +334,17 @@ class Fold:
         e = self.emit(CALL, t, **e); s['calls'] += 1; s['open'][b.get('id')] = e
         if b.get('name') in ('Agent', 'Task'): s['given'][b.get('id')] = e.get('detail') or ''; s['jobs'][b.get('id')] = e['title']   # some helper files do not hold the request themselves
 
+    def command(self, text, t):
+        """A command of Claude Code, or what it printed. It is no message: nothing that is counted or noted from the words of the owner changes. True when the text was one of them."""
+        s = self.s; m = re.match(r'\s*<(command-name|command-message|bash-input|local-command-stdout|local-command-stderr|bash-stdout|local-command-caveat)>', text)
+        if not m: return False
+        if m[1] in ('command-name', 'command-message') and tag('command-name', text): s['ran'] = self.emit(COMMAND, t, text=cut(f"{tag('command-name', text)} {tag('command-args', text)}".strip(), 2000))
+        elif m[1] == 'bash-input': s['ran'] = self.emit(COMMAND, t, text=cut('! ' + tag('bash-input', text), 2000))
+        elif s.get('ran') and 'caveat' not in m[1]:
+            out = '\n'.join(filter(None, (TERMINAL.sub('', tag(k, text)).strip('\n') for k in ('local-command-stdout', 'local-command-stderr', 'bash-stdout', 'bash-stderr'))))
+            if out: s['ran'] = dict(s['ran'], out=cut(out, 4000)); self.sink(s['ran'])
+        return True
+
     # -- what comes back ---------------------------------------------------
 
     def user(self, r, t):
@@ -347,6 +360,9 @@ class Fold:
             for e in s['open'].values(): e.update(status=STOPPED, end=t); self.sink(e)
             s['open'] = {}; s['turn_ended'] = t; s['ended_by'] = 'PARENT' if self.agent else 'OWNER'; s['stop'] = t
             if not self.agent: self.emit(STOP, t)   # in a helper's file the same words mean that its parent stopped it
+            return
+        if not self.agent and self.command(text, t):
+            if text.startswith('<command-message>') or origin == 'human' and not r.get('isMeta'): self.begin_turn(t)   # a command that is a prompt, such as one of a skill: Claude works on it
             return
         if self.agent and s['prompt'] is None and (m := HARNESS.match(text)):   # first the request of the owner, for all helpers the same, then what this one has to do
             self.begin_turn(t); s['relayed'] = True   # these words carry the time at which the whole workflow began. The helper began with its first own record
@@ -487,5 +503,6 @@ class Fold:
         if sub == 'turn_duration':
             s['turn_ended'] = t; s['ended_by'] = s['ended_by'] or 'AGENT'
             self.emit(TURN_END, t, ms=r.get('durationMs'), agents=r.get('pendingBackgroundAgentCount') or 0, workflows=r.get('pendingWorkflowCount') or 0)
+        elif sub == 'local_command' and not self.agent: self.command(str(r.get('content') or ''), t)
         elif sub == 'away_summary': self.emit(RECAP, t, text=cut(r.get('content', ''), 1500))
         elif sub == 'api_error': self.emit(ERROR, t, text=cut(str((r.get('error') or {}).get('message') or r.get('content') or 'Claude could not be reached'), 400), retry=r.get('retryAttempt'))

@@ -21,6 +21,7 @@ Only the newest version gets repairs.
 
 - The records of Claude Code in `~/.claude`: by itself those of the last 3 days, older ones when you ask for them.
 - Your `CLAUDE.md` files, the list of running programs, and the tmux windows of sessions that wait for you.
+- The tmux window of a session while "Show its window" is open on the page. Nothing of it is kept.
 - The code, text files and git history in the folders of your sessions, and files and repositories elsewhere that an agent used or named.
 
 **It sends to the small model**, only after you said yes, and after known passwords and keys are removed
@@ -40,6 +41,8 @@ Sentences from before stay.
 - The text of your sessions. It is deleted 30 days after the last record of a session. A session that you opened stays until Agentview is started again. The text from a second computer stays as long as that computer is linked.
 - The sentences, what you asked and sent on the page, and earlier states of the page. They stay until you delete the cache.
 - Copies of code and text files that an agent changed or named. A copy goes after 30 days, apart from the last one of a file that still exists. `.env` files, key files and files with a name such as `secrets.yml` are not copied.
+- Pictures that you put into a message, for 7 days. Claude Code reads them from there.
+- Which keys you pressed in the window of a session, but of letters only how many.
 - The list of the folders that you left out.
 - The secret token for a second computer.
 
@@ -57,5 +60,7 @@ What you type on the page and do not send stays in that browser tab until you cl
 - When you leave out a folder, a command of another session that prints everything without naming files, such as `find . | xargs cat`, can still bring text from it into a session that is shown.
 - On Linux it refuses other users of the same computer, except root. macOS does not tell the program which user opened a connection, and in WSL all users of Windows look the same. Another user of the same computer could open the page and press its buttons.
 - A notification shows the project and the question on your screen. You can switch notifications off in "Settings".
+- In the window of a session you can press every key that you could press in a terminal. So whoever can press the buttons of the page can do there what you can do in Claude Code.
+- A command that you send with `!` runs in the shell of the session at once, as in Claude Code.
 - Secrets are removed by known patterns. A password of several words, or one in an unusual form, can stay in the text, in the cache and in what the small model gets.
 - The connection to a second computer is not encrypted by Agentview. Use a private network that encrypts, such as Tailscale.

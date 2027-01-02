@@ -5,6 +5,7 @@ the same process, the same open question, the same dialog. If one of them differ
 Text goes in as one bracketed paste out of a tmux buffer. It is never a key name and never part of a shell command.
 Only the session's own records make an answer DELIVERED, never the fact that keys were pressed.
 """
+import base64
 import glob
 import hashlib
 import json
@@ -14,6 +15,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -33,8 +35,10 @@ OPTION = 'OPTION'             # offered options of an open question
 TEXT = 'TEXT'                 # own words as the answer to an open question
 PERMISSION = 'PERMISSION'     # allow once, or deny
 MESSAGE = 'MESSAGE'           # a new message to a session that waits for nothing
+COMMAND = 'COMMAND'           # a command of Claude Code ("/model") or of the shell ("! git status"), which the owner typed as one. Every other text goes in as words
+CHOICE = 'CHOICE'             # one row of the dialog in the window: a plan, or a permission for more than once
 STOP = 'STOP'                 # one Escape, which ends the turn that runs now
-KINDS = (OPTION, TEXT, PERMISSION, MESSAGE, STOP)
+KINDS = (OPTION, TEXT, PERMISSION, MESSAGE, COMMAND, CHOICE, STOP)
 
 # States of one sending
 SENDING = 'SENDING'
@@ -47,7 +51,8 @@ MOVES = {'begin': (None, SENDING), 'press': (SENDING, SENDING), 'refuse': (SENDI
 
 PROOF_SECONDS = 30
 SCREEN_SECONDS = 4            # how long the window may take to show the effect of a key
-MAX_TEXT = 8000
+MAX_TEXT = 50_000
+COMMAND_SECONDS = 5           # a command that prints only when it has ended is not waited for
 LEAVE_WORDS = {'exit', 'quit', 'logout', 'bye'}   # typed alone, some of these end the session
 
 class Refused(Exception): pass    # nothing was sent
@@ -67,10 +72,10 @@ def ways(work):
     if work.get('by_program'): return r(COPY_ONLY, 'It was started by a program and has no window to type into.')
     if not work.get('tmux'): return r(COPY_ONLY, 'It runs in an ordinary terminal window, and nothing can type there safely.')
     if not shutil.which('tmux'): return r(COPY_ONLY, no_tmux())
-    if d['state'] != S.NEEDS_YOU or d['need'] == S.ASKED_IN_TEXT: return r(TMUX, None, [MESSAGE])
-    if d['need'] == S.PLAN: return r(COPY_ONLY, 'A plan has to be accepted in its own window.')
+    if d['state'] != S.NEEDS_YOU or d['need'] == S.ASKED_IN_TEXT: return r(TMUX, None, [MESSAGE, COMMAND])
+    if d['need'] == S.PLAN: return r(TMUX, None, [CHOICE], look=True)
     if d['need'] == S.QUESTION: return r(TMUX, None, [OPTION, TEXT])
-    return r(TMUX, None, [PERMISSION] if d['need'] == S.PERMISSION else [OPTION, TEXT], look=len(work['open']) != 1 or d['need'] == S.UNKNOWN_INPUT or any(h['state'] == S.RUNNING for h in work['helpers']))   # with several open calls only the window says which one asks
+    return r(TMUX, None, [PERMISSION, CHOICE] if d['need'] == S.PERMISSION else [OPTION, TEXT], look=len(work['open']) != 1 or d['need'] == S.UNKNOWN_INPUT or any(h['state'] == S.RUNNING for h in work['helpers']))   # with several open calls only the window says which one asks
 
 def no_tmux():
     """One sentence for a computer without tmux, or None."""
@@ -96,7 +101,7 @@ def _move(store, act, move, why=None, moves=MOVES, row='SEND'):
     act.update(state=after, why=why, t=int(time.time() * 1000))
     store.log(row, act={**act, 'proof': {k: v for k, v in act['proof'].items() if k != 'screen'}} if act.get('proof') else act); return act   # what stood in the window can hold a secret
 
-def _shown(act): return {k: act.get(k) for k in ('id', 'state', 'why', 't', 'work', 'kind', 'n', 'agent', 'said', 'held')}
+def _shown(act): return {k: act.get(k) for k in ('id', 'state', 'why', 't', 'work', 'kind', 'n', 'agent', 'said', 'held', 'menu', 'next')}
 
 def status(app, id):
     """The state of one sending, for the page. KeyError when this id was never used."""
@@ -120,7 +125,9 @@ def send(app, body, ours=False):
       mark     instead of n, when the question came from `on_screen`
       answers  for OPTION and TEXT, one per question: {options: [1, 3], text: 'own words' or None}
       allow    for PERMISSION: true or false
-      text     for MESSAGE
+      text     for MESSAGE and COMMAND, and for a CHOICE that takes words
+      pictures for MESSAGE: names that `keep_picture` gave
+      choice   for CHOICE: the number of the row, with `mark` from `on_screen`
       question for MESSAGE that answers a card: its title. See still_asked
       chosen   the options that the owner chose, with the question and all that was offered, in words. See App.not_chosen. `checked`: the computer that drew the card has looked already
     `ours` is for a session that manage.py has just started: the works do not know it yet.
@@ -130,7 +137,7 @@ def send(app, body, ours=False):
     with _lock:
         old = _last(app.store, id)
         if old: return status(app, id)   # a double press
-        said = redact(json.dumps(body.get('answers'), ensure_ascii=False) if kind in (OPTION, TEXT) else str(body.get('text')) if kind == MESSAGE else 'stop its turn' if kind == STOP else 'allow once' if body.get('allow') is True else 'deny')
+        said = redact(json.dumps(body.get('answers'), ensure_ascii=False) if kind in (OPTION, TEXT) else str(body.get('text')) if kind in (MESSAGE, COMMAND) else f"choice {body.get('choice')} {body.get('label') or ''} {body.get('text') or ''}".strip() if kind == CHOICE else 'stop its turn' if kind == STOP else 'allow once' if body.get('allow') is True else 'deny')
         act = _move(app.store, dict(id=id, work=str(body['work']), kind=kind, n=body.get('n'), agent=body.get('agent') or '', said=said[:MAX_TEXT]), 'begin')
         if act['work'] in _running: return _shown(_move(app.store, act, 'refuse', 'Another answer to this session is being sent right now.'))
         _running[act['work']] = id
@@ -144,11 +151,11 @@ def _carry_out(app, act, body, ours):
         wake = getattr(app, 'wake', None); wake and wake.set()   # the owner waits for what became of it: read the records now
     try:
         work, pane = _target(app, body, ours)
-        act['proof'] = {OPTION: _send_answers, TEXT: _send_answers, PERMISSION: _send_permission, MESSAGE: _send_message, STOP: _send_stop}[body['kind']](app, work, pane, body)
+        act['proof'] = {OPTION: _send_answers, TEXT: _send_answers, PERMISSION: _send_permission, MESSAGE: _send_message, COMMAND: _send_command, CHOICE: _send_choice, STOP: _send_stop}[body['kind']](app, work, pane, body)
         with _lock: _move(app.store, act, 'press')   # where to look for the proof, also when this program is started again before it is there
-        until = time.time() + PROOF_SECONDS
+        began = time.time(); until = began + PROOF_SECONDS
         while time.time() < until:
-            found = _proof(act['proof'])
+            found = _proof(act['proof']) or body['kind'] in (COMMAND, CHOICE) and _seen_in_window(app, act, pane, body, time.time() - began)
             if found: return end('prove', found[1]) if found[0] else end('fail', found[1] + _left_over(pane))
             if body['kind'] == STOP and time.time() > until - PROOF_SECONDS + 3 and _live(app, body['work']).get('status') == 'idle':   # before the first word of an answer there is nothing to write down
                 return end('prove', 'It was stopped before it had said anything.' + (' The last message stands in its input line again.' if pane.screen().input() else ''))
@@ -180,8 +187,8 @@ def _target(app, body, ours):
     if (live.get('entrypoint') or '').startswith('sdk'): raise Refused('It was started by a program and has no window to type into.')
     waiting = live.get('status') == 'waiting'
     if body['kind'] == STOP and live.get('status') != 'busy': raise Refused('It waits for an answer. Answer it or deny it, then it goes on or stops.' if waiting else 'It does not work on anything right now.')
-    if waiting and body['kind'] == MESSAGE: raise Refused('It asks something now, or a menu is open in its window. Answer that first, then send your message.')
-    if not waiting and body['kind'] not in (MESSAGE, STOP): raise Refused('It does not wait for an answer any more.')
+    if waiting and body['kind'] in (MESSAGE, COMMAND): raise Refused('It asks something now, or a menu is open in its window. Answer that first, then send your message.')
+    if not waiting and body['kind'] not in (MESSAGE, COMMAND, STOP): raise Refused('It does not wait for an answer any more.')
     return work, _find_pane(live)
 
 def runs(live):
@@ -260,8 +267,12 @@ class Pane:
             _tmux(self.socket, 'resize-window', '-t', self.id, '-y', high); _tmux(self.socket, 'set-option', '-w', *([] if own else ['-u']), '-t', self.id, 'window-size', *([own] if own else []))
         return s
     def press(self, key):
+        """The keys that answer a question. What the owner presses in the window itself goes through window.py."""
         if key not in ('Enter', 'Down', 'Escape', 'C-u') and not re.fullmatch('[1-9]', str(key)): raise ValueError('not a key that may be pressed')
         self.pressed = True; _tmux(self.socket, 'send-keys', '-t', self.id, str(key))
+    def type(self, text):
+        """Letters, one after the other, and never the name of a key."""
+        self.pressed = True; _tmux(self.socket, 'send-keys', '-l', '-t', self.id, '--', text[:-1] + '\\;' if text.endswith(';') else text)   # tmux would take the last one as the end of its own command
     def paste(self, text):
         self.pressed = True; name = 'agentview-' + secrets.token_hex(6)   # two sendings at the same time must not share a buffer
         _tmux(self.socket, 'load-buffer', '-b', name, '-', text=text); _tmux(self.socket, 'paste-buffer', '-p', '-r', '-d', '-b', name, '-t', self.id)
@@ -344,15 +355,26 @@ class Screen:
         body = head[dots[-2] + 1 if len(dots) > 1 else 0:dots[-1]] if dots else head
         return norm(''.join(body)), norm(''.join(head)), len(dots) > 1
 
-    def input(self):
-        """What the input line holds: None when it is not there or not in its normal mode, '' when it is empty."""
+    def choices(self):
+        """The words of each row. A long one goes on in the next lines, and below the last one stands what the keys do."""
+        return [' '.join([r[3]] + [l.strip() for l in self.lines[r[0] + 1:self.rows[i + 1][0]] if l.strip()] if i + 1 < len(self.rows) else [r[3]]) for i, r in enumerate(self.rows)]
+
+    def plan(self):
+        """(text, whole) of a plan that waits for a yes, or None. It stands between two dotted lines above the question."""
+        if not self.rows or not self.rows[0][3].startswith('Yes') or 'Wouldyouliketoproceed' not in norm(''.join(self.head())): return None
+        dots = [i for i, l in enumerate(self.lines[:self.first]) if re.match(r'^\s*╌{10}', l)]
+        if not dots: return '', False
+        return '\n'.join(l[1:] if l.startswith(' ') else l for l in self.lines[dots[-2] + 1 if len(dots) > 1 else 0:dots[-1]]).strip('\n'), len(dots) > 1
+
+    def input(self, sign='❯'):
+        """What the input line holds: None when it is not there or not in its normal mode, '' when it is empty. Behind a command Claude Code writes faintly what can follow, and that is not in it."""
         rules = [i for i, l in enumerate(self.lines) if l.startswith('─' * 10)]   # the frame begins at the edge of the window. A line like it inside the text is indented
-        if len(rules) < 2 or not self.lines[rules[-2] + 1].startswith('❯'): return None
+        if len(rules) < 2 or not self.lines[rules[-2] + 1].startswith(sign): return None
         a, b = rules[-2] + 1, rules[-1]
         cells = [(c, f) for i in range(a, b) for j, (c, f) in enumerate(zip(self.lines[i] + '\n', self.faint[i] + [False])) if i > a or j]
         words = [(c, f) for c, f in cells if not c.isspace()]
         hint = any(f is True for _, f in words) and all(f for _, f in words)   # the cursor stands on the first letter of a hint
-        return '' if hint else ''.join(c for c, _ in cells).strip()
+        return '' if hint else ''.join(c for c, f in cells if f is not True).strip() if words and words[0][0] in '/!' or sign == '!' else ''.join(c for c, _ in cells).strip()
 
 def matches(tool, given, screen):
     """Does the permission request in the window ask for this very tool call?"""
@@ -377,7 +399,7 @@ def on_screen(app, sid):
         if live.get('status') != 'waiting': raise Refused('It does not wait for an answer.')
         pane = _find_pane(live); s = pane.screen(); d = _read_dialog(live, s)
         if d['kind'] == PERMISSION: s = pane.whole(s); d.update(text=_read_dialog(live, s)['text'], whole=s.whole())   # the mark stays that of the window as it stands
-        return dict(d, text=redact(d['text']), questions=redact_all(d['questions']), call=_asked_for(app, sid, s) if d['kind'] == PERMISSION else None)
+        return dict(d, text=redact(d['text']), questions=redact_all(d['questions']), choices=redact_all(s.choices()) if d['kind'] in (PERMISSION, PLAN) else None, call=_asked_for(app, sid, s) if d['kind'] == PERMISSION else None)
     except Refused as e: return dict(kind=None, why=str(e))
 
 def blocks_itself(live):
@@ -408,10 +430,12 @@ def _asked_for(app, sid, s):
     if len(found) > 1: found = [x for x in found if shows_text(x[0], s)]
     return found[0][1] if len(found) == 1 else None
 
+PLAN = 'PLAN'   # a kind of dialog in `on_screen`. It is answered with a CHOICE
 def _read_dialog(live, s):
-    head = [l.strip(' │') for l in s.head()]
+    head = [l.strip(' │') for l in s.head()]; plan = s.plan()
+    if plan: return dict(kind=PLAN, text=plan[0], whole=plan[1], questions=None, mark=_mark(live, ''.join([plan[0], *s.choices()])), about=_mark(live, PLAN))   # without its text: long words of the owner push that out of the window
     if s.permission():
-        text = '\n'.join(l for l in head if l and '╌╌╌' not in l); return dict(kind=PERMISSION, text=text, questions=None, mark=_mark(live, text))
+        text = '\n'.join(l for l in head if l and '╌╌╌' not in l); return dict(kind=PERMISSION, text=text, questions=None, mark=_mark(live, text + ''.join(s.choices()[1:-1])), about=_mark(live, text))
     k = next((i for i, r in enumerate(s.rows) if r[3].startswith('Type something')), None)
     top = next((i for i, l in enumerate(head) if re.match(r'(Ask\b|☐|☒|←)', l)), None)
     if k and top is not None and 'tocancel' in s.footer().lower():
@@ -469,12 +493,12 @@ def _begin(app, sid, path=None):
     folds = {f.agent: f.s for f in app.home.works[sid].folds()}
     return {p: [min([folds[a]['offset']] + [e['ref'][0] for e in list(folds[a]['open'].values())]), os.path.getsize(p)] for a, p in _files(app, sid).items() if a in folds and os.path.exists(p)}
 
-# -- the four kinds --------------------------------------------------------
+# -- what is sent --------------------------------------------------------
 
-def clean(text):
+def clean(text, strip=True):
     """Plain text without control characters. An escape character could end the paste early and turn the rest into keys."""
     text = re.sub(r'\r\n?|[\u2028\u2029]', '\n', str(text)).replace('\t', '    ')
-    text = re.sub(r'[\x00-\x09\x0b-\x1f\x7f-\x9f]', '', text).strip()
+    text = re.sub(r'[\x00-\x09\x0b-\x1f\x7f-\x9f]', '', text); text = text.strip() if strip else text
     if len(text) > MAX_TEXT: raise Refused(f'The text is longer than {MAX_TEXT} characters.')
     text.encode()   # half of a character pair cannot be sent
     return text
@@ -572,23 +596,110 @@ def still_asked(app, body):
 
 def _send_message(app, work, pane, body):
     text = clean(body['text'])
-    if not text: raise Refused('The message is empty.')
+    pictures = [picture_path(app.store, x) for x in body.get('pictures') or []]
+    if not text and not pictures: raise Refused('The message is empty.')
     if body.get('n') is not None:
         e = app.store.event(work['id'], '', int(body['n'])); path = _files(app, work['id'])['']
         if not e or e['k'] != R.SAY: raise Refused('This message is not in the records.')
         if any(r.get('type') in ('user', 'assistant') and not r.get('isMeta') for _, r in _lines(path, sum(e['ref']))): raise Refused('It has gone on since it asked this.')
     still_asked(app, body)
-    if not text[0].isalnum() or text.lower() in LEAVE_WORDS: text = 'Message: ' + text   # "!", "/", "#", "@" and "&" at the start can mean a command
+    if text and (not text[0].isalnum() or text.lower() in LEAVE_WORDS): text = 'Message: ' + text   # "!", "/", "#", "@" and "&" at the start can mean a command
     held = pane.screen().input()
     if held is None: raise Refused('Its input line is not ready for a message. A menu or the shell mode may be open in its window.')
     if held: _throw_away(pane, held, body.get('replace'))
-    proof = dict(kind='MESSAGE', files=_begin(app, work['id'], _files(app, work['id'])['']), want=digest(text))
+    proof = dict(kind='MESSAGE', files=_begin(app, work['id'], _files(app, work['id'])['']), want=digest(text), pictures=len(pictures))
+    for i, x in enumerate(pictures, 1):   # the path of a picture that is pasted alone becomes the picture itself
+        pane.paste(x); pane.wait(lambda s: len(PICTURE.findall(s.input() or '')) >= i, 'The picture did not appear in its input line. Nothing was sent, but a part of your message may stand there.')
     pane.paste(text + ' ')   # the space closes the list of file names that opens after "@name", which would swallow the Enter key
     def arrived(s):
-        now = s.input(); return now and (norm(now) == norm(text) or re.fullmatch(r'\[Pasted text #\d+(?: \+\d+ lines)?\]', now) or len(norm(now)) > 200 and norm(text).endswith(norm(now)))
+        now = s.input(); now = now and PICTURE.sub('', now).strip() if pictures else now; return now is not None and (now or not text) and (norm(now) == norm(text) or re.fullmatch(r'\[Pasted text #\d+(?: \+\d+ lines)?\]', now) or len(norm(now)) > 200 and norm(text).endswith(norm(now)))
     pane.wait(arrived, 'The text did not appear in its input line as it should. It was not sent, but it may still stand there.')
     pane.press('Enter')
     return proof
+
+PICTURE = re.compile(r'\[Image #\d+\]')
+HINT = re.compile(r'\s+[\[<].*[\]>]$', re.S)   # behind a command Claude Code writes what can follow it, such as "/model [model]"
+def _send_command(app, work, pane, body):
+    """The one way in which a text starts something in the program itself. The page says so before the press, and sends this kind only for what was typed in the message box."""
+    text = clean(body['text']); shell = text.startswith('!')
+    if not (shell and text[1:].strip() or re.match(r'/[A-Za-z][\w:.-]*(\s|$)', text)): raise Refused('This is no command.')
+    held = pane.screen().input()
+    if held is None: raise Refused('Its input line is not ready. A menu or the shell mode may be open in its window.')
+    if held: _throw_away(pane, held, body.get('replace'))
+    words = text[1:].strip() if shell else text; proof = dict(kind='COMMAND', files=_begin(app, work['id'], _files(app, work['id'])['']), want=digest('!' + words if shell else words))
+    if shell: pane.type('!'); pane.wait(lambda s: s.input('!') is not None, 'Its window did not go into the shell mode. Nothing was run.')
+    pane.paste(words + ' ')   # with the space it is this command and not the first one in the list that opens
+    sign = '!' if shell else '❯'; pane.wait(lambda s: (now := s.input(sign)) and (norm(HINT.sub('', now.lstrip('!')) if ' ' not in words else now.lstrip('!')) == norm(words) or '[Pasted text #' in now or len(norm(now)) > 200 and norm(words).endswith(norm(now))), 'The command did not appear in its input line as it should. It was not run, but it may still stand there.')
+    pane.press('Enter'); return proof
+
+def _send_choice(app, work, pane, body):
+    live = _live(app, body['work']); s = pane.screen(); d = _read_dialog(live, s); k = int(body['choice']); text = clean(body.get('text') or ''); labels = s.choices()
+    if d['kind'] not in (PERMISSION, PLAN) or not body.get('mark') or d['mark'] != body['mark']: raise Refused('The window shows something else now.')
+    if not 0 < k <= len(labels): raise Refused('This choice is not offered.')
+    if takes_words(labels[k - 1]) != bool(text): raise Refused('Write what it should change.' if not text else 'This choice takes no words.')
+    pane.press(k)
+    if text:
+        pane.wait(lambda s: s.row(k) and s.row(k)[1], 'The window did not take the choice.'); pane.paste(text)
+        pane.wait(lambda s: norm(text)[-60:] in norm(''.join(s.lines)), 'Your words did not appear in the window. They were not sent.'); pane.press('Enter')
+    return dict(kind='CHOICE', files={}, about=d['about'])
+def takes_words(label): return bool(re.match(r'(Tell Claude|No, and tell|No, keep planning|Type )', label))
+
+def _seen_in_window(app, act, pane, body, seconds):
+    """What the window shows of a command or a choice, where the records hold nothing or hold it only later. (True or False, words), or None."""
+    if seconds < .4: return None
+    now = session_of(app, body['pid'], body['procStart'])
+    if body['kind'] == COMMAND and now and now != act['work']: act['next'] = now; return True, 'A new conversation goes on in the same window.'
+    s = pane.screen()
+    if body['kind'] == CHOICE:
+        try: same = _read_dialog(live_of(app, body['pid']) or {'pid': 0}, s).get('about') == act['proof']['about']   # without its rows: words of the owner stand in one of them
+        except Refused: same = False
+        return (False, 'Its window still shows the same choices.') if same and seconds > SCREEN_SECONDS else None if same else (True, 'Its window took your choice.')
+    if s.input() is None and s.input('!') is None and seconds > .8: act['menu'] = True; return True, 'It opened a menu in its window.'
+    return (True, 'Its window took the command. What it does stands there.') if seconds > COMMAND_SECONDS and s.input() == '' else None
+
+def live_of(app, pid):
+    """The live file of one process, or None."""
+    try:
+        with open(f"{app.home.root}/sessions/{int(pid)}.json") as f: d = json.load(f)
+    except (OSError, ValueError, KeyError, TypeError): return None
+    return d if isinstance(d, dict) else None
+def session_of(app, pid, start):
+    d = live_of(app, pid); return d.get('sessionId') if d and str(d.get('procStart')) == str(start) else None
+
+# -- pictures ----------------------------------------------------------------
+
+KINDS_OF_PICTURE = ((b'\x89PNG\r\n\x1a\n', 'png'), (b'\xff\xd8\xff', 'jpg'), (b'GIF8', 'gif'), (b'RIFF', 'webp'))
+MAX_PICTURE = 8_000_000
+PICTURE_DAYS = 7
+def _pictures(store): return os.path.join(os.path.dirname(store.path), 'pictures') if store.path and store.path != ':memory:' else os.path.join(tempfile.gettempdir(), f'agentview-pictures-{os.getuid()}')
+def keep_picture(store, data):
+    """Keeps a picture that the owner put into the message box, until it is sent and some days longer, and returns its name. A session can only take it from a file."""
+    try: raw = base64.b64decode(data, validate=True)
+    except (ValueError, TypeError): raise ValueError('This is no picture.')
+    kind = next((k for sign, k in KINDS_OF_PICTURE if raw.startswith(sign) and (k != 'webp' or raw[8:12] == b'WEBP')), None)
+    if not kind: raise ValueError('Only PNG, JPEG, GIF and WebP pictures can be sent.')
+    if len(raw) > MAX_PICTURE: raise ValueError(f'The picture is larger than {MAX_PICTURE // 1_000_000} MB.')
+    folder = _pictures(store); os.makedirs(folder, mode=0o700, exist_ok=True)
+    if os.stat(folder).st_uid != os.getuid(): raise ValueError('The folder for pictures belongs to somebody else.')
+    old_pictures(store)
+    name = f'{secrets.token_hex(12)}.{kind}'
+    with os.fdopen(os.open(os.path.join(folder, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as f: f.write(raw)
+    return name
+_swept = 0
+def old_pictures(store):
+    """Deletes the pictures that were kept long enough. It looks once in an hour."""
+    global _swept
+    if time.time() - _swept < 3600: return
+    _swept = time.time()
+    try:
+        for f in os.scandir(_pictures(store)):
+            if PICTURE_NAME.fullmatch(f.name) and time.time() - f.stat().st_mtime > PICTURE_DAYS * 86400: os.unlink(f.path)
+    except OSError: pass
+PICTURE_NAME = re.compile(r'[0-9a-f]{24}\.(?:png|jpg|gif|webp)')
+def picture_path(store, name):
+    path = os.path.join(_pictures(store), str(name))
+    if not PICTURE_NAME.fullmatch(str(name)) or not os.path.isfile(path): raise Refused('The picture is not there any more. Put it in again.')
+    return path
 
 def _throw_away(pane, held, allowed):
     """A text that was not sent stands in the way, for example the last message after its turn was stopped. It goes only when the owner pressed the button for exactly this text."""
@@ -620,12 +731,19 @@ def _proof(p):
                 if r.get('type') == 'user' and R.text_of(r['message'].get('content')).startswith('[Request interrupted'): return True, 'Its turn was stopped.'
                 if r.get('subtype') == 'turn_duration': return False, 'Its turn had just ended by itself.'
                 continue
+            if p['kind'] == 'COMMAND':
+                words = r.get('content') if r.get('type') in ('system', 'queue-operation') else R.text_of(r['message'].get('content')) if r.get('type') == 'user' and not _blocks(r, 'tool_result') else None
+                if not isinstance(words, str): continue
+                ran = f"{R.tag('command-name', words)} {R.tag('command-args', words)}" if '<command-name>' in words else '!' + R.tag('bash-input', words) if words.startswith('<bash-input>') else words if r['type'] == 'queue-operation' else None
+                if ran and digest(ran) == p['want']: return True, 'It is in the queue.' if r['type'] == 'queue-operation' else 'The command ran.'
+                continue
             if p['kind'] == 'MESSAGE':
                 a = r.get('attachment') or {}; queued = r.get('type') == 'queue-operation' and r.get('operation') == 'enqueue'
                 if r.get('type') == 'user' and not _blocks(r, 'tool_result'): words = R.text_of(r['message'].get('content'))
                 elif a.get('type') == 'queued_command': words = R.text_of(a.get('prompt'))
                 elif queued: words = r.get('content')
                 else: continue
+                if p.get('pictures') and isinstance(words, str): words = PICTURE.sub('', words) if PICTURE.search(words) else None
                 if isinstance(words, str) and digest(re.sub(r'</?pasted_content[^>]*>', '', words)) == p['want']: return True, 'It is in the queue. The agent reads it at its next step.' if queued else 'The agent has it.'
                 continue
             for b in _blocks(r, 'tool_use'):   # a call that the page did not know by its number

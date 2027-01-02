@@ -31,7 +31,7 @@ try {
   const P = await p.evaluate(async () => (await import('/common.js')).S.P.projects.map(x => ({ pid: x.pid, name: x.name, tasks: x.tasks.map(t => t.id), leads: Object.keys(x.leads), agents: Object.keys(x.agents) })));
   await look('all projects');
   for (const x of P) {
-    for (const part of ['', '/code', '/team']) { await go(`#${x.pid}${part}`); await unfold(INSIDE('#main')); await look(`${x.name}${part}`); }
+    for (const part of ['', '/talk', '/code', '/team']) { await go(`#${x.pid}${part}`); await unfold(INSIDE('#main')); await look(`${x.name}${part}`); }
     for (const t of x.tasks) { await go(`#${x.pid}/${t}`); await unfold(INSIDE('#main'), 12); await look(`${x.name}, a task`); await go(`#${x.pid}/${t}/code`); if (t === x.tasks[0]) { await unfold('#picture [data-pic]:is([data-pic^="fold:"], [data-pic^="rest:"], [data-pic^="users:"], [data-pic^="steps:"], [data-pic^="who:"], [data-pic="support"], [data-pic="worth"], [data-pic^="name:"]):not([aria-expanded=true])', 24); } await look(`${x.name}, the code of a task`); }
     for (const l of x.leads) { await go(`#${x.pid}~lead:${l}`); await unfold(INSIDE('#side')); await look(`${x.name}, a session`); }
     for (const a of x.agents.slice(0, 4)) { await go(`#${x.pid}~agent:${a}`); await unfold(INSIDE('#side')); await look(`${x.name}, a subagent`); }

@@ -80,15 +80,20 @@ The most important pieces, each with one sentence that says what it does.
 
 ## Write to a session
 
-You can answer a question or send a new message from the page.
-The session must run in tmux: `agentview start` opens Claude Code that way.
+The page "Conversation" shows a session live, with each step. You can write to it there, and need no window of Claude Code.
+
+- Messages, pictures, and commands such as `/compact`, `/model` or `! git status`.
+- Answers to questions, permissions and plans.
+- "Show its window" for everything else. It is the window itself, and you can type in it.
+
+The session must run in tmux. "New session" on the page and `agentview start` open Claude Code that way.
 
 <p>
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/pictures/write-phone-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/pictures/write-phone.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/write-dark.webp">
-  <img src="docs/pictures/write.webp" alt="The conversation of a session beside its task, with a message in the box below: Good. Show me the garden first.">
+  <img src="docs/pictures/write.webp" alt="The conversation of a session: what was asked, what Claude said, and the steps between. In the message box below stands: Good. Show me the garden first.">
 </picture>
 </p>
 

@@ -1,6 +1,6 @@
 """Delivering answers, tried on a small stand-in for Claude Code in tmux servers of its own. No model is called.
 The stand-in draws the same dialogs, keeps the same live file and writes the same records."""
-import json, os, re, shutil, subprocess, sys, tempfile, time, uuid
+import base64, json, os, re, shutil, subprocess, sys, tempfile, time, uuid
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from agentview.sources import Home, process_start
 Q = dict(question='Which size?', header='Size', multiSelect=False, options=[dict(label='Small', description='less'), dict(label='Large', description='more')])
@@ -22,11 +22,13 @@ def stand_in(root, sid, what, trick):
         hint = '\x1b[2mTry "fix it"\x1b[0m' if typed == '' else '[Pasted text #1]' if len(typed) > 800 else typed   # as Claude Code shows a long one
         body = {'QUESTION': [LINE, ' ☐ Size', shown, '', ('❯' if own is None else ' ') + ' 1. Small', '     less', '  2. Large', '     more', ('  3. ' if own is None else '❯ 3. ') + (own or 'Type something.'), LINE, '  4. Chat about this', 'Enter to select · Esc to cancel'],
                 'PERMISSION': [LINE, ' Bash command', '╌' * 60, ' │ ' + command, '╌' * 60, ' Do you want to proceed?', ' ❯ 1. Yes', '   2. Yes, and always allow it', '   3. No', ' Esc to cancel'],
-                'IDLE': ['● Hello', LINE, ('! ' if trick == 'shell mode' else '❯ ') + hint, LINE, '  esc to interrupt' if busy else '  ? for shortcuts']}[what]
+                'PLAN': [LINE, ' Ready to code?', ' Here is the plan:', '╌' * 60, ' 1. Move the files', ' 2. Test them', '╌' * 60, ' Would you like to proceed?', (' ❯' if own is None else '  ') + ' 1. Yes, and use auto mode', '   2. Yes, manually approve edits', ('   3. ' if own is None else ' ❯ 3. ') + (own or 'Tell Claude what to change')],
+                'MENU': ['● Hello', LINE, '  Select model', '  ❯ 1. Small one' if row == 0 else '    1. Small one', '  ❯ 2. Large one' if row == 1 else '    2. Large one', '  Enter to confirm · Esc to exit'],
+                'IDLE': ['● Hello', LINE, ('! ' if trick == 'shell mode' or shell else '❯ ') + hint + ('\x1b[2m  [model]\x1b[0m' if typed.strip() == '/model' else ''), LINE, '  esc to interrupt' if busy else '  ? for shortcuts']}[what]
         sys.stdout.write('\x1b[2J\x1b[H' + '\r\n'.join(body)); sys.stdout.flush()
-    typed = {'draft': 'half a thou', 'lined draft': 'Why this?\n' + '─' * 20 + '\nTotal 3'}.get(trick, ''); busy = False
+    typed = {'draft': 'half a thou', 'lined draft': 'Why this?\n' + '─' * 20 + '\nTotal 3'}.get(trick, ''); busy = shell = False; row = 0
     record('user', message=dict(content='Do it'), origin=dict(kind='human'))
-    call = dict(type='tool_use', id='c1', name='AskUserQuestion', input=dict(questions=[Q])) if what == 'QUESTION' else dict(type='tool_use', id='c1', name='Bash', input=dict(command='touch a && echo b')) if what == 'PERMISSION' else dict(type='text', text='Hello. Shall I go on?')
+    call = dict(type='tool_use', id='c1', name='AskUserQuestion', input=dict(questions=[Q])) if what == 'QUESTION' else dict(type='tool_use', id='c1', name='Bash', input=dict(command='touch a && echo b')) if what == 'PERMISSION' else dict(type='tool_use', id='c1', name='ExitPlanMode', input=dict(plan='1. Move the files\n2. Test them')) if what == 'PLAN' else dict(type='text', text='Hello. Shall I go on?')
     if trick != 'not recorded': record('assistant', message=dict(content=[call], stop_reason='end_turn' if what == 'IDLE' else 'tool_use'))
     old = termios.tcgetattr(0); tty.setraw(0); sys.stdout.write('\x1b[?2004h'); draw(); live('idle' if what == 'IDLE' else 'waiting'); own = None
     def answer(**k):
@@ -41,8 +43,14 @@ def stand_in(root, sid, what, trick):
         with open(f'{root}/keys-{sid}', 'a') as f: f.write(key + '|')
         if what == 'IDLE':
             if busy and key == '\x1b': record('user', message=dict(content=[dict(type='text', text='[Request interrupted by user]')])); busy = False; live('idle')
-            elif m: typed += m[1].replace('\r', '\n')
+            elif m: typed += '[Image #1] ' if trick == 'picture' and m[1].endswith('.png') else m[1].replace('\r', '\n')
+            elif key == '!' and not typed: shell = True
+            elif key.isprintable(): typed += key
             elif key == '\x15': typed = typed.rpartition('\n')[0]
+            elif key == '\r' and shell: record('user', message=dict(content=f'<bash-input>{typed.strip()}</bash-input>')); record('user', message=dict(content='<bash-stdout>a.txt\nb.txt</bash-stdout><bash-stderr></bash-stderr>')); shell, typed = False, ''
+            elif key == '\r' and typed.strip() == '/model': typed = ''; what = 'MENU'
+            elif key == '\r' and typed.strip() == '/clear': typed = ''; sid = trick; log = f'{root}/projects/p/{sid}.jsonl'; record('user', message=dict(content='<command-name>/clear</command-name>')); live('idle')
+            elif key == '\r' and typed.startswith('/'): record('system', subtype='local_command', content=f'<command-name>{typed.split()[0]}</command-name>\n<command-args>{" ".join(typed.split()[1:])}</command-args>'); record('system', subtype='local_command', content='<local-command-stdout>\x1b[1mAll\x1b[22m is set</local-command-stdout>'); typed = ''
             elif key == '\r':
                 if trick.startswith('late'): text, typed = typed, ''; draw(); time.sleep(float(trick[4:])); typed = text   # it writes the message down some seconds later
                 record('user', message=dict(content=typed.strip()), origin=dict(kind='human')); busy = 'work long' in typed; live('busy' if busy else 'idle'); typed = ''
@@ -56,6 +64,15 @@ def stand_in(root, sid, what, trick):
             elif m: own = m[1].replace('\r', '\n'); draw(own.replace('\n', '\r\n     '))
             elif key == '\r': answer(toolUseResult=dict(answers={Q['question']: own}))
             if trick == 'asks next' and key in '12': time.sleep(.3); what = 'IDLE'; record('assistant', message=dict(content=[dict(type='text', text='Done.')], stop_reason='end_turn')); draw(); live('idle')   # and then it rests again
+        elif what == 'MENU':
+            if key in ('\x1b[B', '\x1b[A', '\x1bOB', '\x1bOA'): row = key[-1] == 'B'
+            elif key in ('\r', '\x1b'): what = 'IDLE'; record('system', subtype='local_command', content='<command-name>/model</command-name>'); record('system', subtype='local_command', content=f'<local-command-stdout>{"Kept" if key != chr(13) else ["Small", "Large"][row]}</local-command-stdout>')
+            draw()
+        elif what == 'PLAN':
+            if key == '3': own = ''; draw(own)
+            elif m: own = m[1]; draw(own)
+            elif key in '12\r': answer(); what = 'IDLE'; draw(); live('idle')
+        elif key == '2' and what == 'PERMISSION': answer(permissionDecision=dict(source='user_permanent'))
         elif key == '1': answer(permissionDecision=dict(source='user_temporary'))
         elif key == '3': answer(toolDenialKind='user-rejected')
 
@@ -116,6 +133,35 @@ def main():
         want('wrong mark', send(b, D.OPTION, n=None, mark='x', **large)['state'], D.REFUSED); want('answer by mark', send(b, D.OPTION, n=None, mark=s['mark'], **large)['state'], D.DELIVERED)
         b = start('QUESTION', 'silent'); r = send(b, D.OPTION, **large); want('no proof yet', r['state'], D.UNKNOWN); time.sleep(1.6); want('proof later', D.status(app, r['id'])['state'], D.DELIVERED)
         log = [json.loads(x)['act']['state'] for x, in store.rows("select body from act where kind='SEND'") if json.loads(x)['act']['id'] == r['id']]; want('log', log, [D.SENDING, D.SENDING, D.UNKNOWN, D.DELIVERED])
+        # a command of Claude Code runs only when it is sent as one
+        from agentview import window as W
+        def said(b): app.tick(); return [(e['text'], e.get('out')) for e in app.conversation(dict(id=b['work']))['stream'] if e['k'] == 'COMMAND']
+        b = start('IDLE', 'draft'); want('a command does not go behind a draft', (send(b, D.COMMAND, text='/compact', n=None)['state'], keys(b)), (D.REFUSED, ''))
+        b = start('IDLE'); want('a sentence is no command', [send(b, D.COMMAND, text=t, n=None)['state'] for t in ('hello', '/', '!', '/ x', '/1')], [D.REFUSED] * 5); want('nothing of it was pressed', keys(b), '')
+        r = send(b, D.COMMAND, text='/effort high', n=None); want('a command', (r['state'], keys(b), said(b)), (D.DELIVERED, '\x1b[200~/effort high \x1b[201~|\r|', [('/effort high', 'All is set')]))
+        r = send(b, D.COMMAND, text='! ls', n=None); want('a command of the shell', (r['state'], keys(b).split('high \x1b[201~|\r|')[1], said(b)[1:]), (D.DELIVERED, '!|\x1b[200~ls \x1b[201~|\r|', [('! ls', 'a.txt\nb.txt')]))
+        new = str(uuid.uuid4()); c = start('IDLE', new); r = send(c, D.COMMAND, text='/clear', n=None); want('another conversation goes on in the window', (r['state'], r.get('next')), (D.DELIVERED, new))
+        # a menu, and the keys of the owner in the window
+        r = send(b, D.COMMAND, text='/model', n=None); want('a command that opens a menu', (r['state'], r.get('menu')), (D.DELIVERED, True)); of = {k: b[k] for k in ('work', 'pid', 'procStart')}; seen = W.look(app, of)
+        want('the menu is in the picture', (any('Select model' in ''.join(t for t, _ in l) for l in seen['lines']), seen['mark'][:5], seen['session']), (True, 'MENU:', b['work'])); before = keys(b); press = lambda ks, mark, **k: W.press(app, dict(of, id=uuid.uuid4().hex, keys=ks, mark=mark) | k)
+        want('a key for another dialog is not pressed', ('changed' in press([dict(k='Enter')], 'INPUT')['refused'], 'changed' in press([dict(t='y')], 'MENU:x')['refused'], keys(b)), (True, True, before)); want('nor one for another process', (bool(press([dict(k='Enter')], seen['mark'], pid=1)['refused']), keys(b)), (True, before))
+        for odd in ([dict(k='F12')], [dict(k='Enter', t='x')], [], [dict(k='-X')], [dict(t='')]):
+            try: press(odd, seen['mark']); want(f'{odd} is no key', 'pressed', 'refused')
+            except ValueError: pass
+        down = dict(id='down-once'); one = press([dict(k='Down')], seen['mark'], **down); two = press([dict(k='Down')], seen['mark'], **down); want('a press that comes twice counts once', keys(b).count('B|'), 1); want('the chosen row is no other dialog', two['mark'], seen['mark']); last = press([dict(k='Enter')], two['mark']); app.tick(); want('the choice in the menu', (last['mark'], said(b)[-1]), ('INPUT', ('/model', 'Large')))
+        press([dict(t='my pass'), dict(k='Space'), dict(t='word')], 'INPUT'); logged = [x for x, in store.rows("select body from act where kind='KEYS'")]; want('letters are not in the log', ('7 letters' in logged[-1], 'pass' in ''.join(logged)), (True, False))
+        # a plan, and a permission for longer
+        b = start('PLAN'); w = next(w for w in app.works if w['id'] == b['work']); want('ways of a plan', (D.ways(w)['kinds'], D.ways(w)['look']), ([D.CHOICE], True)); s = D.on_screen(app, b['work']); want('the plan in the window', (s['kind'], s['choices'], s['text'], s['whole']), ('PLAN', ['Yes, and use auto mode', 'Yes, manually approve edits', 'Tell Claude what to change'], '1. Move the files\n2. Test them', True))
+        want('a choice for another plan', send(b, D.CHOICE, choice=1, mark='x')['state'], D.REFUSED); want('a choice that is not there', send(b, D.CHOICE, choice=4, mark=s['mark'])['state'], D.REFUSED); want('a change without words', send(b, D.CHOICE, choice=3, mark=s['mark'])['state'], D.REFUSED); want('words for a yes', send(b, D.CHOICE, choice=1, text='x', mark=s['mark'])['state'], D.REFUSED); want('nothing was pressed in the plan', keys(b), '')
+        want('a plan is accepted', (send(b, D.CHOICE, choice=2, mark=s['mark'])['state'], keys(b)), (D.DELIVERED, '2|')); b = start('PLAN'); s = D.on_screen(app, b['work']); want('a plan is changed', (send(b, D.CHOICE, choice=3, text='Test first', mark=s['mark'])['state'], keys(b)), (D.DELIVERED, '3|\x1b[200~Test first\x1b[201~|\r|'))
+        b = start('PERMISSION'); s = D.on_screen(app, b['work']); want('allowed for longer', (s['choices'], send(b, D.CHOICE, choice=2, mark=s['mark'])['state'], keys(b)), (['Yes', 'Yes, and always allow it', 'No'], D.DELIVERED, '2|'))
+        # a picture goes in as the path of a file that only this user can read
+        store.path = folder + '/store.db'; name = D.keep_picture(store, base64.b64encode(b'\x89PNG\r\n\x1a\n' + b'x' * 50).decode()); path = D.picture_path(store, name); want('only for this user', (os.stat(path).st_mode & 0o777, os.stat(os.path.dirname(path)).st_mode & 0o777), (0o600, 0o700))
+        b = start('IDLE', 'picture'); want('a picture and a text', (send(b, D.MESSAGE, text='What is it?', n=None, pictures=[name])['state'], keys(b)), (D.DELIVERED, f'\x1b[200~{path}\x1b[201~|\x1b[200~What is it? \x1b[201~|\r|')); want('a file that is no kept picture', send(b, D.MESSAGE, text='And?', n=None, pictures=['../../store.db'])['state'], D.REFUSED)
+        for no in ('bm8gcGljdHVyZQ==', '***', None):
+            try: D.keep_picture(store, no); want('what is no picture', 'kept', 'refused')
+            except ValueError: pass
+        os.utime(path, (1, 1)); D._swept = 0; app.tick(); want('an old picture goes away', os.path.exists(path), False)
         # a long request runs out of its window at the top: it is read whole, and the window gets its size back
         draw = """import os, shutil, signal, time
 def show(*_):

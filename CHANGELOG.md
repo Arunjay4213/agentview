@@ -11,6 +11,18 @@ Repaired:
 - "Needs you" kept a request that the agent had taken back in its newest message.
 - "Next: ..." is no longer shown when all sessions of a project rest, because then nobody does it.
 
+New:
+
+- The page "Conversation" shows a whole session live: what you wrote, what Claude said, and each step between. You can work with a session there without the window of Claude Code.
+- Commands such as `/compact` or `/model`, and `! git status` for the shell, work in the message box. A menu opens its window in the page.
+- "Show its window" shows the window of a session live. Click in it and type as in a terminal.
+- Accept a plan, or say what it should change. Allow a request for longer than once.
+- Put a picture into a message: paste it, drop it, or press "Add a picture".
+- Start a session in any folder. When it asks whether the folder is trusted, answer in the page, and then your first message is sent.
+- A message can have 50,000 characters. Before, it was 8,000.
+
+When you have a second computer, run `agentview add-machine` with its name again. That installs this version there too.
+
 New, for those who work on Agentview:
 
 - `python3 tools/replay.py` compares the page with what your own finished sessions said.

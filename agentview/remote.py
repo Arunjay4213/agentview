@@ -42,7 +42,7 @@ from .things import Things
 from .sources import rules_of
 from .store import AGAIN, FORGOTTEN, VERSION, trouble
 
-FORMAT = f'{VERSION}.8'   # both machines must have the same. Change the last number when a picture gets other fields
+FORMAT = f'{VERSION}.9'   # both machines must have the same. Change the last number when a picture gets other fields
 PORT = 4518
 WAIT = 10                 # seconds until an answer comes even when nothing is new. Short, so that a dead line is noticed soon
 SCAN = 3                  # seconds between two looks at the records
@@ -149,7 +149,7 @@ class Collector:
         with self.news: self.stopping = True; self.news.notify_all()
 
     def scan(self):
-        private.take_over(); self.home.scan(); fresh = {}
+        private.take_over(); self.home.scan(); manage.D.old_pictures(self.store); fresh = {}
         if self.stopping: return
         for p in self.home.pictures():
             old = self.pictures.get(p['id'])
@@ -244,7 +244,7 @@ class Asked(BaseHTTPRequestHandler):
         """One press of the owner. The body names one of the fixed actions and never a command or a file."""
         if not self.allowed(): return
         size = self.headers.get('Content-Length') or ''
-        if self.path not in ('/do', '/code', '/older', '/diff', '/whole', *THINGS) or not size.isdigit() or int(size) > (100_000 if self.path == '/do' else 3_000_000): return self.send(404, {'error': 'NOT_FOUND'})
+        if self.path not in ('/do', '/code', '/older', '/diff', '/whole', *THINGS) or not size.isdigit() or int(size) > (12_000_000 if self.path == '/do' else 3_000_000): return self.send(404, {'error': 'NOT_FOUND'})
         c = self.server.collector; sent = self.rfile.read(int(size))   # read in any case: an answer to somebody who is still sending can get lost
         if not c or c.starting: return self.send(*STILL_STARTING)
         try:

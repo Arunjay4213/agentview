@@ -61,6 +61,7 @@ class Server(ThreadingHTTPServer):
         import sys, traceback
         if not isinstance(sys.exc_info()[1], ConnectionError): traceback.print_exc()
 
+MOST = {'/do/picture': 12_000_000}   # bytes in one press. A picture is a third longer as text
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'; server_version = 'Agentview'; sys_version = ''; timeout = 30   # a silent connection does not stay
     def log_message(self, *a): pass
@@ -168,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed(action=True): return
         if not self.server.ready.is_set(): self.close_connection = True; return self.json(STILL_STARTING, 503)
         do = self.server.actions['do'].get(urlsplit(self.path).path); size = self.headers.get('Content-Length') or '0'
-        if not do or not re.fullmatch('[0-9]{1,6}', size) or int(size) > 100_000: self.close_connection = True; return self.json({'error': 'NOT_FOUND'}, 404)
+        if not do or not re.fullmatch('[0-9]{1,8}', size) or int(size) > MOST.get(do and urlsplit(self.path).path, 400_000): self.close_connection = True; return self.json({'error': 'NOT_FOUND'}, 404)
         sent = self.rfile.read(int(size))
         try: body = json.loads(sent or b'{}'); self.json(do(body if isinstance(body, dict) else {}) or {'ok': True})
         except (KeyError, ValueError) as e: self.json({'error': 'BAD_REQUEST', 'why': str(e)[:200]}, 400)

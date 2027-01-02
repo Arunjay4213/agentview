@@ -10,6 +10,8 @@ def claude(root, *args):
     trick = open(root + '/trick').read()
     with open(root + '/started', 'a') as f: f.write(json.dumps(dict(args=args, cwd=os.getcwd())) + '\n')
     if trick == 'dies': print('No conversation found'); sys.exit(3)
+    if trick == 'trust':   # it goes on after Enter, as with the folder that is trusted
+        print('Trust this folder?\n\n\u276f Yes, I trust this folder\n\nenter to confirm', flush=True); input()
     if trick == 'asks': print('Do you trust this folder?', flush=True); time.sleep(60)
     if trick == 'slow': time.sleep(5)
     if trick == 'deaf': signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -68,7 +70,16 @@ def main():
         end(w); w = look(sid); y = M.ways(w); want('ways of a closed one', (y['way'], y['carry_on']['can'], y['open']['command']), (D.COPY_ONLY, True, f"cd '{work_in}' && claude --resume {sid}"))
         r = go(M.carry_on, work=sid, text='go on'); want('carry on', (r['state'], r['work'], r['message']['state'], started()[-1]['args'], text_of(sid)[-1]), (M.RUNNING, sid, D.DELIVERED, ['--resume', sid], 'go on')); end(look(sid))
         trick('dies'); r = go(M.carry_on, work=sid); want('resume fails', (r['state'], 'No conversation found' in r['why'], 'still in its file' in r['why'], r['open']), (M.FAILED, True, True, None))
-        trick('asks'); r = go(M.start, folder=work_in, text='hi'); want('asks first', (r['state'], 'Do you trust this folder?' in r['why'], 'not sent' in r['why']), (M.ASKS_FIRST, True, True))
+        trick('asks'); r = go(M.start, folder=work_in, text='hi'); want('asks first', (r['state'], 'Do you trust this folder?' in r['why'], 'Then your text is sent' in r['why']), (M.ASKS_FIRST, True, True))
+        # the owner writes the folder, answers in the window on the page, and then the first text goes out
+        from agentview import window as W
+        new = root + '/a new one'; os.makedirs(new); want('a folder that no session knows', go(M.start, folder=new, text='hi')['state'], M.REFUSED); want('a folder that is not there', go(M.start, folder=new + 'x', typed=True, text='hi')['state'], M.REFUSED); want('a folder without its beginning', go(M.start, folder='a new one', typed=True, text='hi')['state'], M.REFUSED)
+        def trusted(pause=0):
+            trick('trust'); r = go(M.start, folder=new, typed=True, text='hello there'); seen = W.look(app, dict(start=r['id'])); M._held[r['id']] = (*M._held[r['id']][:2], time.time() - pause); W.press(app, dict(id=uuid.uuid4().hex, start=r['id'], keys=[dict(k='Enter')], mark=seen['mark'])); until = time.time() + 12
+            while time.time() < until and (r['state'] == M.ASKS_FIRST or (r.get('message') or {}).get('state') == D.SENDING): time.sleep(.05); r = M.status(app, r['id'])
+            return r, [''.join(t for t, _ in l) for l in seen['lines']]
+        of, seen = trusted(); want('the question in its window', 'I trust this folder' in ''.join(seen)); want('the first text goes out after the answer', (of['state'], (of['message'] or {}).get('state')), (M.RUNNING, D.DELIVERED))
+        of, _ = trusted(pause=99); want('not when nobody looked for long', (of['state'], of['message'], 'not sent' in of['why']), (M.RUNNING, None, True)); trick('asks')
         subprocess.run(['tmux', '-L', M.SERVER, 'kill-server']); time.sleep(.3); want('closed before it began', M.status(app, r['id'])['state'], M.FAILED)
         threading.Timer(1, lambda: subprocess.run(['tmux', '-L', M.SERVER, 'kill-server'])).start(); r = go(M.carry_on, work=sid); want('tmux ends', (r['state'], 'still in its file' in r['why'], r['open']), (M.FAILED, True, None))
         # -- from an ordinary window
@@ -115,6 +126,13 @@ def main():
         want('a new folder there', go(M.start, me, machine='box', folder='/etc')['state'], M.REFUSED); r = go(M.start, me, machine='box', folder=work_in); want('start there', (r['state'], r['work'].startswith('box.'), r['open']['where']), (M.RUNNING, True, 'box'))
         go(M.send, me, **dict(b, text='work long')); want('stop there', go(M.stop_turn, me, **b)['why'], 'Its turn was stopped.'); want('nothing on its screen', M.on_screen(me, 'box.' + sid)['why'], 'It does not wait for an answer.')
         def raw(body, token=TOKEN): return int(through(f'POST /do HTTP/1.0\r\nAuthorization: Bearer {token}\r\nContent-Length: {len(body)}\r\n\r\n{body}'.encode()).split()[1])
+        # commands, the window and its keys, and a picture work there too
+        w = there(); me.works = [w]; of = dict(work='box.' + sid, pid=w['pid'], procStart=w['proc']); far.path = root + '/far/store.db'; os.makedirs(root + '/far')
+        want('a command there', go(M.send, me, **of, kind=D.COMMAND, text='/effort high')['state'], D.DELIVERED); seen = M.at_window(me, 'window', of); want('its window', (seen['mark'], seen['session']), ('INPUT', 'box.' + sid))
+        after = M.at_window(me, 'keys', dict(of, id=uuid.uuid4().hex, keys=[dict(t='by hand')], mark=seen['mark'])); want('letters there', any('by hand' in ''.join(t for t, _ in l) for l in after['lines'])); M.at_window(me, 'keys', dict(of, id=uuid.uuid4().hex, keys=[dict(k='C-u')], mark=after['mark']))
+        name = M.at_window(me, 'picture', dict(work='box.' + sid, data='iVBORw0KGgo='))['picture']; want('a picture is kept there', os.path.isfile(f'{root}/far/pictures/{name}'))
+        try: M.at_window(me, 'picture', dict(work='box.' + sid, data='bm8=')); want('what is no picture there', 'kept', 'refused')
+        except ValueError: pass
         ok = dict(format=L.FORMAT, action='on_screen', body=dict(work=sid)); want('what else can be asked', [raw(json.dumps(x)) for x in (ok, dict(ok, action='status_'), dict(ok, action='__class__'), dict(ok, body=[]), dict(ok, format='old'))] + [raw('{'), raw(json.dumps(ok), 'wrong')], [200, 400, 400, 400, 409, 400, 403])
         asked = c.asked; there(); want('a look there is no activity', c.asked, asked)
         server.shutdown(); server.server_close()

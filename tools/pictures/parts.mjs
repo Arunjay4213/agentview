@@ -71,7 +71,7 @@ async function section(k, name, { title, more = '', wait, then }, wide, phone) {
 export const needs = k => section(k, 'needs-you', { title: 'Build level 7, a garden at night', wait: 'May it put level 7 on the test page?' }, { end: '.walk' }, { from: '.need', end: '.need' });
 export const steps = k => section(k, 'steps', { title: 'Offer the shop in four more languages' }, { end: '.walk ~ section, .walk ~ * section' }, { end: '.walk ~ section, .walk ~ * section' });
 export const code = k => section(k, 'code', { title: 'Sell gift vouchers in the shop', more: '/code' }, { end: 'article.card >> nth=1' }, { view: 2100, from: 'section:has(.maphead)', end: 'article.card >> nth=1' });
-export const write = k => section(k, 'write', { title: 'Build level 7, a garden at night', then: async p => { await p.getByText('Read the conversation').click(); await k.rest(1500); await p.locator('#side [data-draft]').first().fill('Good. Show me the garden first.'); } }, { view: 730 }, { view: 720 });
+export const write = k => section(k, 'write', { title: 'Build level 7, a garden at night', then: async p => { await p.getByText('Read the conversation').click(); await k.rest(1500); await p.locator('.dock [data-draft]').first().fill('Good. Show me the garden first.'); } }, { view: 730 }, { view: 720 });
 
 /** One drawing: what reads what, and the single arrow that leaves the computer. */
 export async function how(k) {

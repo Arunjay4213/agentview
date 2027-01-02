@@ -1,7 +1,7 @@
 """Manage sessions from the page: start one, continue one in tmux, stop its turn, answer it. On this computer or on a linked one.
 
 The page uses only this file. `deliver.py` holds what happens inside one window.
-One fixed program can be started, the ordinary `claude`, in a folder that the works already name. Its arguments are a list
+One fixed program can be started, the ordinary `claude`, in a folder that the works already name or that the owner wrote down. Its arguments are a list
 that no text of the page is part of. It gets the owner's normal settings, and no flag that skips a permission.
 A session on a linked computer is managed by this same code there. Nothing is ever sent a second time by itself.
 """
@@ -21,7 +21,9 @@ from . import deliver as D
 from . import records as R
 from . import remote as L
 from . import state as S
+from . import window
 from .deliver import Refused
+from .private import left_out
 from .redact import redact
 from .sources import is_alive, live_in, parent_of
 from .store import NotThere
@@ -143,7 +145,20 @@ HERE = {   # everything that can be done, also for a linked computer. Nothing el
     'start': lambda app, b: _begin(app, b, new=True),
     'carry_on': lambda app, b: _begin(app, b, new=False),
     'on_screen': lambda app, b: D.on_screen(app, str(b['work'])),
+    'window': lambda app, b: window.look(app, b),
+    'keys': lambda app, b: window.press(app, b),
+    'picture': lambda app, b: dict(picture=D.keep_picture(app.store, b.get('data'))),
 }
+
+def at_window(app, action, body):
+    """One look at a window, one press of keys there, or a picture for a message: done at once, on the computer where the session runs. `machine` names it for a start that has no session yet."""
+    there, plain = _place(app, body.get('work'), body.get('machine') if not body.get('work') else None)
+    if not there: return HERE[action](app, body)
+    try: d = L.press(there, action, {k: v for k, v in body.items() if k != 'machine'} | (dict(work=plain) if plain else {}))
+    except (L.NotSent, L.LineLost) as e:
+        if action == 'picture': raise ValueError(str(e))
+        return dict(lines=None, why=str(e), refused=str(e))
+    return dict(d, session=f"{there.machine}.{d['session']}") if d.get('session') else d
 
 def _place(app, work=None, machine=None):
     """(the linked computer or None, the id of the work there)."""
@@ -180,6 +195,7 @@ def _keep(app, act, answer):
     """Remembers what the other computer said, with the names that are used here."""
     answer = dict(answer)
     if answer.get('work') and not str(answer['work']).startswith(act['machine'] + '.'): answer['work'] = f"{act['machine']}.{answer['work']}"
+    if answer.get('next') and not str(answer['next']).startswith(act['machine'] + '.'): answer['next'] = f"{act['machine']}.{answer['next']}"
     if answer.get('open'): answer['open'] = dict(answer['open'], where=act['machine'])
     if answer != act['answer']: app.store.log('SENT_THERE', act=dict(act, answer=answer))
     return answer
@@ -209,12 +225,27 @@ def state_here(app, id, close=False):
         if 'folder' not in act: return D.status(app, id)
         if act['state'] == STARTING and D._running.get(id) != id: _pick_up(app, act)
         if act['state'] == ASKS_FIRST:
+            if id in _held and time.time() - _held[id][2] <= WATCHED: _hold(id, *_held[id][:2])
             try:
                 live = _live_of(app, act)
-                if live: act.update(work=live['sessionId']); _step(app, act, 'run_late', 'It runs now. Your text was not sent.' if act['text'] else None)
+                if live: _run_late(app, act, live)
                 elif _pane(act)['dead']: _step(app, act, 'fail_late', 'It was closed before it began. ' + _still_there(act))
             except (OSError, Failed): _step(app, act, 'fail_late', 'It was closed before it began. ' + _still_there(act))
         return _shown(app, act)
+
+_held = {}                     # starts that ask something first: id -> (text, pictures, when the page asked last). Only in memory, because the log holds texts without their secrets
+WATCHED = 30                   # seconds. The first text goes out behind the answer only while the page looks on. Later the owner may have gone on in the terminal
+def _hold(id, text, pictures): _held[id] = (text, pictures, time.time())
+
+def _run_late(app, act, live):
+    """What it asked is answered, and it runs now. The text of the owner was meant for it, so it goes there like the first text of any other start."""
+    text, pictures, seen = _held.pop(act['id'], ('', [], 0)); act['work'] = live['sessionId']
+    if not (text or pictures) or time.time() - seen > WATCHED: return _step(app, act, 'run_late', 'It runs now. Your text was not sent.' if act['text'] else None)
+    act['message'] = act['id'] + '-text'; _texts.add(act['id']); _step(app, act, 'run_late', 'It runs now.')
+    def send():
+        try: _first_message(app, act, live, text, pictures)
+        finally: _texts.discard(act['id'])
+    threading.Thread(target=send, daemon=True).start()
 
 def _shown(app, act):
     out = {k: act.get(k) for k in ('id', 'state', 'why', 't', 'work', 'folder', 'open')}
@@ -230,7 +261,7 @@ def _pick_up(app, act):
     try:
         _find(act); live = _came(app, act, act['name'])
         if live: act['work'] = live['sessionId']; _step(app, act, 'run', 'It runs in tmux.' + text)
-        elif time.time() * 1000 - act['t'] > START_SECONDS * 1000: _step(app, act, 'ask_first', f'It is open in tmux, but it asks something before it begins{_asks(act)}. Open it in a terminal and answer there.' + text)
+        elif time.time() * 1000 - act['t'] > START_SECONDS * 1000: _step(app, act, 'ask_first', f'It is open in tmux, but it asks something before it begins{_asks(act)}. Answer it in its window.' + text)
     except Failed as e: _step(app, act, 'fail', f"{str(e).rstrip('. ')}. {_still_there(act)}")
     except OSError: act['open'] = None; _step(app, act, 'fail', gone)
 
@@ -246,13 +277,14 @@ def _begin(app, body, new):
     if not re.fullmatch(r'[\w-]{8,58}', id): raise ValueError('bad id')
     work = None if new else next((w for w in app.works if w['id'] == body['work'] and w.get('local', True)), None)
     folder = body['folder'] if new else (work or {}).get('folder')
+    if new and body.get('typed'): folder = os.path.realpath(os.path.expanduser(str(folder).strip())) if re.match(r'[~/]', str(folder).strip()) else None   # the owner wrote it, so it can be one that no session knows yet
     with D._lock:
         if D._last(app.store, id): return state_here(app, id)   # a double press
         act = _step(app, dict(id=id, work=None if new else str(body['work']), resume=None if new else str(body['work']), folder=folder, text=redact(str(body.get('text') or ''))[:D.MAX_TEXT], open=None, message=None), 'begin')
         busy = not new and act['work'] in D._running
         why = busy and 'Something else is being sent to this session right now.' or not new and not work and D.unknown(app) \
-            or new and folder not in {w['folder'] for w in app.works if w.get('local', True) and w['folder']} and 'Agentview has seen no session in this folder.' \
-            or (not folder or not os.path.isdir(folder)) and 'This folder is not there any more.' or D.no_tmux() or not _claude() and 'The command claude was not found on this computer.'
+            or new and not body.get('typed') and folder not in {w['folder'] for w in app.works if w.get('local', True) and w['folder']} and 'Agentview has seen no session in this folder.' \
+            or (not folder or not os.path.isdir(folder)) and ('There is no such folder. Write it from the beginning, such as ~/projects/shop.' if body.get('typed') else 'This folder is not there any more.') or left_out(folder) and 'You left this folder out of Agentview.' or D.no_tmux() or not _claude() and 'The command claude was not found on this computer.'
         if why: return _shown(app, _step(app, act, 'refuse', why))
         D._running[id] = id
         if not new: D._running[act['work']] = id
@@ -275,25 +307,28 @@ def _carry_out(app, act, body, work):
             ended = _end_old(app, work, body)
         name = _launch(app, act)
         live = _wait(app, act, name)
-        if not live: return end('ask_first', f'It is open in tmux, but it asks something before it begins{_asks(act)}. Open it in a terminal and answer there.' + (' Your text was not sent.' if text else ''))
+        if not live:
+            waits = text or body.get('pictures'); waits and _hold(id_, text, body.get('pictures') or [])
+            return end('ask_first', f'It is open in tmux, but it asks something before it begins{_asks(act)}. Answer it in its window.' + (' Then your text is sent.' if waits else ''))
         act['work'] = live['sessionId']
-        if text: act['message'] = id_ + '-text'; _texts.add(id_)
+        pictures = body.get('pictures') or []
+        if text or pictures: act['message'] = id_ + '-text'; _texts.add(id_)
         end('run', 'The same conversation goes on in tmux.' if work else 'A new session runs in tmux.')
-        if text:
-            try: _first_message(app, act, live, text)
+        if text or pictures:
+            try: _first_message(app, act, live, text, pictures)
             finally: _texts.discard(id_)
     except Refused as e: end('refuse', str(e))
     except Exception as e:
         why = str(e) if isinstance(e, Failed) else f'{type(e).__name__}: {e}'[:200]
         end('fail' if ended or act.get('name') or isinstance(e, Failed) else 'refuse', ('The program in the old window was ended, but the conversation could not be continued. ' if ended else '') + why.rstrip('. ') + '. ' + _still_there(act))
 
-def _first_message(app, act, live, text):
+def _first_message(app, act, live, text, pictures=()):
     """Waits until the input line is there, then sends like any other message, with the same checks and the same proof."""
     try:
         until = time.time() + 10; pane = D.Pane(act['socket'], act['pane'])
         while time.time() < until and pane.screen().input() is None: time.sleep(.2)
     except (OSError, subprocess.SubprocessError): pass   # the sending says what is wrong
-    D.send(app, dict(id=act['message'], work=act['work'], kind=D.MESSAGE, text=text, pid=live['pid'], procStart=live['procStart']), ours=True)
+    D.send(app, dict(id=act['message'], work=act['work'], kind=D.MESSAGE, text=text, pictures=list(pictures), pid=live['pid'], procStart=live['procStart']), ours=True)
 
 def _claude():
     home = os.path.expanduser('~'); more = [home + '/.local/bin', home + '/.claude/local', '/opt/homebrew/bin', '/usr/local/bin', home + '/.npm-global/bin']
@@ -335,7 +370,7 @@ def _launch(app, act):
     where = os.environ.get('CLAUDE_CONFIG_DIR')
     args = ['env', '-u', 'CLAUDECODE', *([f'CLAUDE_CONFIG_DIR={where}'] if where else []), _claude()] + (['--resume', act['resume']] if act['resume'] else [])
     act['name'] = name; app and _step(app, act, 'name')   # known before the window opens: a restart of this program can come at any moment
-    try: _run('new-session', '-d', '-s', name, '-x', '180', '-y', '50', *args, ';', 'set-option', '-w', '-t', f'={name}:', 'remain-on-exit', 'on', folder=act['folder'])   # not with -c: tmux reads a # in it as its own language, and "#(...)" as a command
+    try: _run('new-session', '-d', '-s', name, '-x', '120', '-y', '45', *args, ';', 'set-option', '-w', '-t', f'={name}:', 'remain-on-exit', 'on', folder=act['folder'])   # not with -c: tmux reads a # in it as its own language, and "#(...)" as a command
     except OSError as e: raise Failed(f'tmux did not start it: {e}')
     _find(act); app and _step(app, act, 'launch'); return name
 
@@ -372,10 +407,12 @@ def _live_of(app, act):
 
 def _wait(app, act, name):
     """The live file of the new process, or None when it is open and does not begin. Raises Failed with the last words of a process that ended."""
-    until = time.time() + START_SECONDS
+    until = time.time() + START_SECONDS; asks = 0
     while time.time() < until:
         live = _came(app, act, name)
         if live: return live
+        asks = asks + 1 if _waits(act) else 0
+        if asks > 7: return None   # the same question for more than a second: it goes on only after an answer
         time.sleep(.2)
     return None
 
@@ -391,6 +428,11 @@ def _came(app, act, name):
         raise Failed('claude ended at once' + (f' with code {p["code"]}' if p['code'] else '') + ('. It said: "' + redact(' '.join(words[-4:]))[:300] + '"' if words else ''))
     return None
 
+def _waits(act):
+    """Does its window show a dialog, such as the question whether the folder is trusted?"""
+    try: s = D.Pane(act['socket'], act['pane']).screen()
+    except (OSError, subprocess.SubprocessError): return False
+    return s.input() is None and bool(re.search(r'entertoconfirm|esctocancel|entertocontinue', D.norm(''.join(s.lines)).lower()))
 def _asks(act):
     try: lines = [l.strip(' │❯') for l in D.Pane(act['socket'], act['pane']).screen().lines]
     except (OSError, subprocess.SubprocessError): return ''

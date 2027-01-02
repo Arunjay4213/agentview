@@ -130,6 +130,7 @@ class App:
         if self.opener.saved() != before: self.store.set('opener', self.opener.saved())
         self.publish()
         if self.home.unread: return
+        manage.D.old_pictures(self.store)
         if not self.tidied: self.tidied = True; tidy.begin(self.store, lambda: self.stopping, self.codes.raw)
         self.read.set(); self.read_ahead(self.unnamed + [w['id'] for w in works if w['local'] and w['alive'] and own(w)])   # after the picture, which must not wait for it
         if not self.home.moment: self.apart('Notices on this computer do not work now', lambda: self.tell(now)); self.apart('The newest code of the tasks is not read now', lambda: self.codes.look(self.works))
@@ -574,7 +575,7 @@ class App:
             for o in x.get('open') or []:
                 if o['name'].rstrip('.') not in links and (f := self.links(w, [o['name'].rstrip('./') + '/'])): links[o['name'].rstrip('.')] = next(iter(f.values()))
         for x in needs: x['open'] = [dict(label=o['label'], name=o['name'], to=l) for o in x.get('open') or [] if (l := links.get(o['name'].rstrip('.'))) and (not l.get('path') or self.things.exists(w, [l['path']]))]   # only what can really be opened. A card keeps where it leads, also when it is settled and its text is not among the others any more
-        keep = ('id', 'pid', 'proc', 'machine', 'reach', 'named', 'led_by', 'title', 'window', 'tmux', 'folder', 'decision', 'start', 'last', 'turn', 'commands', 'tasks', 'test', 'last_ask', 'asks', 'lost')
+        keep = ('id', 'pid', 'proc', 'machine', 'reach', 'named', 'led_by', 'title', 'window', 'tmux', 'folder', 'decision', 'start', 'last', 'tip', 'turn', 'commands', 'tasks', 'test', 'last_ask', 'asks', 'lost')
         return dict({k: w[k] for k in keep}, name=kin.name(w, board), job=kin.job(w), open_end=self.open_end(w), workers=len(w['workers']), refused=dict(w['refused'], hinders=S.hindered(w['refused'])), send=self.ways(w), open=[{k: c[k] for k in ('t', 'tool', 'title')} for c in w['open']], said=dict(t=w['last_say']['t'], text=w['last_say']['text'][:400]) if w['last_say'] else None,
                     team={k: v for k, v in self.team(helpers, [h['id'] for h in helpers.values() if not h['parent']]).items() if k != 'ids'}, files=len(w['files']), board=board, needs=[x for x in needs if x['kind'] != 'READY'], ready=[x for x in needs if x['kind'] == 'READY'], moments=moments, links=links)
 
@@ -860,6 +861,27 @@ class App:
         for e in out[-8:]:
             if e.get('text'): e['text'] = self.all_words(w, e['n'], '', e['text'])
         return dict(talk=out, links=self.links(w, [e.get('text') or '' for e in out]))
+    STREAM = (R.ASK, R.PEER, R.SAY, R.THINK, R.CALL, R.NOTE, R.STOP, R.COMPACT, R.ERROR, R.COMMAND)
+    def conversation(self, q):
+        """Everything that happened in the conversation of a session, in its order: the words of both, each step between them, and the commands of the owner. The newest `take` entries. `more`: there are older ones."""
+        w = self.find(q['id']); take = max(20, min(int(q.get('take') or 300), 5000)); es = self.store.events(w['id'], agent='', kinds=self.STREAM, limit=take + 1); more = len(es) > take; es = sorted(es, key=lambda e: e['n'])[-take:]; out = []
+        for e in es:
+            d = deep.show(e)
+            if e['k'] == R.CALL:   # the record itself is one press away
+                for k in ('detail', 'agent') + (() if e['status'] == R.FAILED else ('out',)): d.pop(k, None)
+                if d.get('out'): d['out'] = d['out'][-600:]
+                if e.get('plan'): d['plan'] = e['plan']
+                if e.get('tool') in ('Agent', 'Task'): d['helper'] = next((h['id'] for h in w['helpers'] if h.get('call') == e['n'] or h['title'] == e['title'] and abs(h['start'] - e['t']) < 60_000), None)
+            out.append(d)
+        for e in [e for e in out if e['k'] in (R.SAY, R.ASK)][-6:]: e['text'] = self.all_words(w, e['n'], '', e['text'])
+        return dict(stream=out, more=more, links=self.links(w, [e.get('text') or '' for e in out if e['k'] in (R.SAY, R.ASK, R.PEER)]))
+    def folders(self, q):
+        """Folders that the owner can start a session in: the known ones, and those that lie beside them."""
+        own = {w['folder'] for w in self.works if w.get('local', True) and w['folder'] and os.path.isdir(w['folder'])}; out = set(own)
+        for up in {os.path.dirname(f) for f in own} - {'/', '/tmp', '/home'}:
+            try: out |= {x.path for x in os.scandir(up) if x.is_dir() and not x.name.startswith('.')}
+            except OSError: pass
+        return dict(folders=sorted(f for f in out if not left_out(f))[:400])
     def subagent(self, q):
         """Everything about one subagent, also about a headless session that a program started."""
         w = self.find(q['id']); h = next((h for h in w['helpers'] if h['id'] == q['agent']), None); worker = None if h else next(h for h in w['workers'] if h['id'] == q['agent'])
@@ -942,7 +964,7 @@ class App:
     def actions(self):
         """Everything the page can ask for. Nothing else exists. What the owner presses right after a start waits until the open sessions are read, because before that none is known."""
         def after_reading(do): return lambda b: (self.read.wait(20), do(b))[1]
-        d = dict(read={'/read/project': self.project, '/read/task': self.task, '/read/code': self.code, '/read/changed': self.changed, '/read/steps': self.steps, '/read/work': self.detail, '/read/agent': self.subagent, '/read/talk': self.talk, '/read/evidence': self.evidence, '/read/around': self.around, '/read/where': self.where, '/read/diff': self.diff, '/read/pictures': self.pictures, '/read/commit': self.commit, '/read/thing': self.thing, '/read/answer': self.answer, '/read/past': self.past, '/read/wrong': lambda q: dict(list=self.store.wrongs()), '/read/on-screen': lambda q: manage.on_screen(self, self.find(q['id'])['id']), '/read/sending': lambda q: manage.status(self, q['id'])},
+        d = dict(read={'/read/project': self.project, '/read/task': self.task, '/read/code': self.code, '/read/changed': self.changed, '/read/steps': self.steps, '/read/work': self.detail, '/read/agent': self.subagent, '/read/talk': self.talk, '/read/conversation': self.conversation, '/read/folders': self.folders, '/read/window': lambda q: manage.at_window(self, 'window', dict(q, **(dict(work=self.find(q['work'])['id']) if q.get('work') else {}))), '/read/evidence': self.evidence, '/read/around': self.around, '/read/where': self.where, '/read/diff': self.diff, '/read/pictures': self.pictures, '/read/commit': self.commit, '/read/thing': self.thing, '/read/answer': self.answer, '/read/past': self.past, '/read/wrong': lambda q: dict(list=self.store.wrongs()), '/read/on-screen': lambda q: manage.on_screen(self, self.find(q['id'])['id']), '/read/sending': lambda q: manage.status(self, q['id'])},
                     do={'/do/got-it': lambda b: self.got_it(b['until']), '/do/undo-got-it': lambda b: self.undo_got_it(), '/do/zone': self.set_zone, '/do/wrong': self.wrong, '/do/wrong-undo': self.undo_wrong, '/do/opener': lambda b: self.switch_opener(b['on']), '/do/small-model': lambda b: self.switch_model(b['on']), '/do/notifier': lambda b: self.switch_notifier(b['on']), '/do/notify-try': lambda b: self.notify('Agentview can reach you here', 'This is how it looks when an agent cannot go on without you.', tries=1), '/do/dismiss': lambda b: self.dismiss(b['ids']),
-                        '/do/undismiss': lambda b: self.undismiss(b['ids']), '/do/project-put': lambda b: self.put_project(b['pid'], b['on']), '/do/task-done': lambda b: self.close_task(b['pid'], b['task'], b['on']), '/do/ask': self.ask, '/do/send': lambda b: manage.send(self, b), '/do/start': lambda b: manage.start(self, b), '/do/carry-on': lambda b: manage.carry_on(self, b), '/do/stop-turn': lambda b: manage.stop_turn(self, b), '/do/opened': self.opened})
+                        '/do/undismiss': lambda b: self.undismiss(b['ids']), '/do/project-put': lambda b: self.put_project(b['pid'], b['on']), '/do/task-done': lambda b: self.close_task(b['pid'], b['task'], b['on']), '/do/ask': self.ask, '/do/send': lambda b: manage.send(self, b), '/do/start': lambda b: manage.start(self, b), '/do/carry-on': lambda b: manage.carry_on(self, b), '/do/stop-turn': lambda b: manage.stop_turn(self, b), '/do/keys': lambda b: manage.at_window(self, 'keys', b), '/do/picture': lambda b: manage.at_window(self, 'picture', b), '/do/opened': self.opened})
         d['do'] = {k: f if k == '/do/small-model' else after_reading(f) for k, f in d['do'].items()}; return d

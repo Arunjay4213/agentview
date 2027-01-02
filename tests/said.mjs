@@ -8,7 +8,7 @@ const PARTS = {
   async demo() {
     // "Message" on the card of a project leads to the session that waits
     DO('level_asks'); await tile('Snail Mail').locator('.ask', { hasText: 'level 7' }).waitFor(); await tile('Snail Mail').locator('[data-dock]').click(); await p.locator('.dock').waitFor();
-    check('the box begins with the session that waits', await until(() => /waits for you/.test(document.querySelector('.dock select')?.selectedOptions[0].innerText)), await txt('.dock'));
+    check('the conversation of the session that waits opens', await until(() => /Answer the question above/.test(document.querySelector('.dock')?.innerText) && /level 7/.test(document.querySelector('#main .need')?.innerText)), await txt('.dock'));
     // a question that was put away has its line on the page of its project too
     await home(); await tile('Ride Diary').locator('.askrow', { hasText: 'test database' }).locator('[data-dismiss]').click(); await tile('Ride Diary').locator('h2 a').click(); await p.locator('.dock').waitFor(); check('the way back stands on the page of the project', /1 question put away\. Show it/.test(await txt('main')), await txt('main'));
     await p.locator('[data-showput]').click(); check('and brings it back', await until(() => /Start the test database/.test(document.querySelector('.ask')?.innerText)), await txt('main'));

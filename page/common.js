@@ -75,7 +75,7 @@ export function bringIn(pressed, opened, head = 8, box = null) {
 // Brings `el` to the form of `html` and changes only what differs, so that a field keeps its focus, its text and its place.
 export function morph(el, html) { const t = document.createElement(el.nodeName); t.innerHTML = html; keepField(el, t); kids(el, t); }
 /** Finds this field again, also when it was made anew. */
-export const fieldOf = a => { if (!a?.matches?.('input, textarea, select')) return null; const q = a.localName + ['id', 'name', 'type', 'data-draft', 'data-own', 'data-q', 'data-asks', 'data-talk'].filter(n => a.hasAttribute(n)).map(n => `[${n}="${CSS.escape(a.getAttribute(n))}"]`).join(''); return box => box.querySelector(q); };
+export const fieldOf = a => { if (!a?.matches?.('input, textarea, select')) return null; const q = a.localName + ['id', 'name', 'type', 'data-draft', 'data-own', 'data-plan', 'data-q', 'data-asks', 'data-talk', 'data-lead'].filter(n => a.hasAttribute(n)).map(n => `[${n}="${CSS.escape(a.getAttribute(n))}"]`).join(''); return box => box.querySelector(q); };
 const stays = new Map();   // new element -> the old one that it is. The field with the cursor and all around it stay what they are, whatever comes or goes beside them: a new or a moved field loses the cursor, and each letter after it
 function keepField(el, t) {
   stays.clear(); const a = document.activeElement; if (a === el || !el.contains(a)) return;
@@ -117,7 +117,7 @@ export const basisWords = { MEASURED: 'Seen in a command result', SAID: 'Only th
 const SLOW = /^\/read\/(code|project)$/;   // the first time in a very large project
 export async function read(path, query, signal) {
   const limit = AbortSignal.timeout(SLOW.test(path) ? 90_000 : 30_000);
-  const r = await fetch(`${path}?${new URLSearchParams(query)}`, { signal: signal ? AbortSignal.any([signal, limit]) : limit }).catch(silent); if (!r.ok) throw Object.assign(new Error(r.status === 404 ? 'This is not in the records any more.' : r.status === 500 ? 'Agentview made an error while it read this.' : SILENT), { status: r.status }); return r.json().catch(silent);
+  const r = await fetch(`${path}?${new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined))}`, { signal: signal ? AbortSignal.any([signal, limit]) : limit }).catch(silent); if (!r.ok) throw Object.assign(new Error(r.status === 404 ? 'This is not in the records any more.' : r.status === 500 ? 'Agentview made an error while it read this.' : SILENT), { status: r.status }); return r.json().catch(silent);
 }
 // What happens to an open question without an answer. Claude Code blocks some by itself, and its window says when.
 export const ifNothing = x => x.blocks_at ? `Claude Code blocks this by itself at ${at(x.blocks_at)}, so that the session is not held up, and it goes on without it.` : x.if_nothing || (x.blocks ? 'It stays stopped here until you answer.' : '');

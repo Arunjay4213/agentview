@@ -4,9 +4,11 @@ import { ask, WAITS } from '/draw.js';
 import { answeredHere, onItsWay, saidHere } from '/send.js';
 
 // ---------- the address: #project/task/step~what-is-open-beside-it ----------
-export const parse = () => { const [a, b = ''] = decodeURIComponent(location.hash.slice(1)).split('~'), [pid, tid, step] = a.split('/'); return { pid: pid || null, tid: tid || null, step: step === 'code' ? 'code' : /^\d+$/.test(step || '') ? +step : null, side: b || null }; };
+// Three pages of a project stand where the name of a task can stand. Behind `talk` comes the session whose conversation it is: #project/talk/session
+export const PARTS = ['talk', 'team', 'code'];
+export const parse = () => { const [a, b = ''] = decodeURIComponent(location.hash.slice(1)).split('~'), [pid, tid, step] = a.split('/'); return { pid: pid || null, tid: tid || null, step: tid === 'talk' ? step || null : step === 'code' ? 'code' : /^\d+$/.test(step || '') ? +step : null, side: b || null }; };
 export const here = { ...parse() };
-export const to = (o = {}) => { const r = { ...here, ...o }; let s = '#' + (r.pid || ''); if (r.pid && r.tid) s += '/' + r.tid; if (r.pid && r.tid && !['team', 'code'].includes(r.tid) && r.step != null) s += '/' + r.step; return s + (r.side ? '~' + r.side : ''); };
+export const to = (o = {}) => { const r = { ...here, ...o }; if ('tid' in o && !('step' in o) && (o.tid === 'talk') !== (here.tid === 'talk')) r.step = null; let s = '#' + (r.pid || ''); if (r.pid && r.tid) s += '/' + r.tid; if (r.pid && r.tid && !['team', 'code'].includes(r.tid) && r.step != null) s += '/' + r.step; return s + (r.side ? '~' + r.side : ''); };
 
 // ---------- what the owner did on this page ----------
 export const page = {

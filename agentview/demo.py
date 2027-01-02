@@ -462,8 +462,8 @@ class DemoApp(App):
         return dict(way=D.TMUX, why=None, kinds=kinds, look=False, **more) if w['tmux'] else dict(way=D.COPY_ONLY, why=no, kinds=[], look=False, **more)
     def actions(self):
         """Nothing here may reach a real session or start a program: what does so in Agentview is replaced or left out."""
-        a = super().actions(); a['read'].update({'/read/sending': self.sending, '/read/on-screen': lambda q: {}})
-        a['do'].update({'/do/send': self.send, '/do/start': self.start, '/do/stop-turn': self.stop_turn, '/do/carry-on': self.no, '/do/notify-try': self.no, '/do/notifier': self.no, '/do/small-model': self.no, '/do/opener': self.no}); return a
+        a = super().actions(); a['read'].update({'/read/sending': self.sending, '/read/on-screen': lambda q: {}, '/read/folders': lambda q: dict(folders=[]), '/read/window': lambda q: dict(lines=None, wide=0, mark=None, session=None, why='This is a demo. Here the window of a real session would stand, and you could type in it.')})
+        a['do'].update({'/do/send': self.send, '/do/start': self.start, '/do/stop-turn': self.stop_turn, '/do/keys': self.no, '/do/picture': self.no, '/do/carry-on': self.no, '/do/notify-try': self.no, '/do/notifier': self.no, '/do/small-model': self.no, '/do/opener': self.no}); return a
     def sending(self, q):
         if q['id'] not in self.sent: raise NotThere(q['id'])
         return self.sent[q['id']]

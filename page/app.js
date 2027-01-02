@@ -2,7 +2,7 @@
 import { mountCode, codeLast, codeSide, pieces } from '/code/view.js';
 import { S, h, read, now, hm, at, date, act, toast, plural, morph, fieldOf, bringIn, sameAs, cover, version } from '/common.js';
 import { html, raw, sorry, list, offWords, WAITS } from '/draw.js';
-import { parse, here, to, page, projectAt, pidOf, isFull, tiles, openNeeds, needsOf, askedBy, atWork, currentStep, isOpenNow } from '/state.js';
+import { parse, here, to, page, PARTS, projectAt, pidOf, isFull, tiles, openNeeds, needsOf, askedBy, atWork, currentStep, isOpenNow } from '/state.js';
 import { home, comeHome, project, task, team, codePage, dock, aim } from '/pages.js';
 import { agentSide, leadSide, newSide, newsSide, askSide, setSide, startNew, again } from '/side.js';
 import { reading, closeReader, learn } from '/reader.js';
@@ -10,6 +10,8 @@ import { forget, question } from '/ask.js';
 import { disarm, answeredHere, moveDraft, unsaid, holdCards } from '/send.js';
 import { record } from '/records.js';
 import { lists, forgetOrder } from '/lists.js';
+import { talkPage, older } from '/talk.js';
+import { shutWindow, pageEnd as atEnd, winKey } from '/window.js';
 import { choose, unwrong } from '/wrong.js';
 
 const $ = id => document.getElementById(id), main = $('main'), side = $('side'), top = $('top'), left = $('lists');
@@ -24,12 +26,13 @@ function screen() {   // what this address shows: {main, side, crumbs, key}
   if (!P.works.length && P.reading) return { main: line('Reading the records.', 'The first time, and after an update, this can take some minutes. The page fills by itself.'), crumbs: [] };
   for (const p of P.projects || []) if (isFull(p)) learn(p.pid, p.links);
   const all = { title: 'All projects', href: to({ pid: null, tid: null, step: null, side: null }) }, [kind, id] = (here.side || '').match(/^(\w+):?(.*)$/)?.slice(1) || [];
-  if (!here.pid) { const s = { news: newsSide, ask: askSide, set: setSide }[kind]?.(); return { main: home(), side: s, crumbs: [all] }; }
+  if (!here.pid) { const s = { news: newsSide, ask: askSide, set: setSide, new: () => newSide(null) }[kind]?.(); return { main: home(), side: s, crumbs: [all] }; }
   const { p, bad, away } = projectAt(here.pid);
   if (!p) return { main: away ? line(`This project is on ${list(away)}.`, html`${offWords(away)} Its sessions were not read before, so they can be shown only when it answers again. The page then opens the project by itself.`) : bad ? html`${line('This project could not be read.', '')}${sorry(bad)}` : line('Opening the project.', 'Its records are being read. For a large old project this takes up to half a minute the first time.'), crumbs: [all, { title: (P.projects || []).find(x => x.pid === here.pid)?.name || 'Project', href: to({ tid: null, step: null, side: null }) }] };
-  learn(p.pid, p.links); const crumbs = [all, { title: p.name, href: to({ tid: null, step: null, side: null }) }], named = here.tid && !['team', 'code'].includes(here.tid) ? p.tasks.some(t => t.id === here.tid) ? here.tid : took(p, here.tid) : null, t = named ? p.tasks.find(t => t.id === named) : null; let m;   // the notes can give a task another address while its page is open. It is drawn there at once, and rename() changes the address
-  if (['team', 'code'].includes(here.tid)) crumbs[1].same = true;   // it is the title of the page as well
-  if (here.tid === 'team') { m = team(p); crumbs.push({ title: 'Sessions and subagents', href: to({ side: null }) }); }
+  learn(p.pid, p.links); const crumbs = [all, { title: p.name, href: to({ tid: null, step: null, side: null }) }], named = here.tid && !PARTS.includes(here.tid) ? p.tasks.some(t => t.id === here.tid) ? here.tid : took(p, here.tid) : null, t = named ? p.tasks.find(t => t.id === named) : null; let m;   // the notes can give a task another address while its page is open. It is drawn there at once, and rename() changes the address
+  if (PARTS.includes(here.tid)) crumbs[1].same = true;   // it is the title of the page as well
+  if (here.tid === 'talk') { m = talkPage(p); crumbs.push({ title: 'Conversation', href: to({ side: null }) }); }
+  else if (here.tid === 'team') { m = team(p); crumbs.push({ title: 'Sessions and subagents', href: to({ side: null }) }); }
   else if (here.tid === 'code') { m = codePage(p); crumbs.push({ title: 'Code', href: to({ side: null }) }); }
   else if (here.tid && !t && nowNamed(p, here.tid)) { const n = nowNamed(p, here.tid); m = line('The main tasks of this session have names now.', html`${n.map((t, i) => html`${i > 0 && ', '}<a href="${to({ tid: t.id, step: null })}">${t.title}</a>`)}`); }
   else if (here.tid && !t) m = html`${line('This task is not in the list any more.', html`${p.moved?.[here.tid] && 'Its work now belongs to another task. '}<a href="${to({ tid: null, step: null, side: null })}">See all tasks of ${p.name}</a>`)}`;
@@ -52,21 +55,23 @@ function paint() {
     side.hidden = !inner; document.body.classList.toggle('side-open', !!inner); if (!inner) side.innerHTML = ''; else if (drawnSide === here.pid + here.side) morph(side, inner); else { side.innerHTML = inner; side.scrollTop = 0; if (talks) side.dataset.end = '1'; else delete side.dataset.end; } if (talks && inner && (side.dataset.end || low && last() !== was)) side.scrollTop = side.scrollHeight; if (side.querySelector('.chat') && side.querySelector('.about0, [data-retry]')) delete side.dataset.end;   // a conversation is read from its end. When all of it is there, the reader has it: only somebody who is at the end goes along with new words
     drawnSide = inner ? here.pid + here.side : null; cover();
   const withLists = !!s.p, came = drawn !== key; if (!here.pid) forgetOrder();
-  document.body.classList.toggle('with-lists', withLists); document.body.classList.toggle('in-task', withLists && !!s.t); left.hidden = !withLists; if (withLists) morph(left, String(lists(s.p, s.t))); else left.innerHTML = '';
+  document.body.classList.toggle('with-lists', withLists); document.body.classList.toggle('in-task', withLists && (!!s.t || here.tid === 'talk')); document.body.classList.toggle('talking', here.tid === 'talk'); left.hidden = !withLists; if (withLists) morph(left, String(lists(s.p, s.t))); else left.innerHTML = '';
   if (came) for (const e of left.querySelectorAll('.in')) { const c = e.querySelector('[aria-current]'); if (c && (c.offsetTop < e.scrollTop || c.offsetTop + c.offsetHeight > e.scrollTop + e.clientHeight)) e.scrollTop = c.offsetTop - 80; }   // the one that is open is in view
   mountCode(s.p, s.t); back?.(); sayEsc();
   for (const e of document.querySelectorAll('[data-behind]')) { const { behind, of } = e.dataset; if (!proofs.has(behind)) loadProof(behind, of); if (e.shows !== proofs.get(behind)) e.innerHTML = e.shows = proofs.get(behind); }
-  name = `${s.side ? s.side.title + ', ' : ''}${s.t ? s.t.title + ', ' : ''}${s.p ? s.p.name : 'Agentview'}`; badge(); drawn = key; cards(came); onScreen = here.pid ? [s.p].filter(p => p && !['team', 'code'].includes(here.tid)).flatMap(p => p.needs.filter(n => !s.t || n.task === s.t.id)) : tiles().flatMap(p => p.needs);
+  name = `${s.side ? s.side.title + ', ' : ''}${s.t ? s.t.title + ', ' : ''}${s.p ? s.p.name : 'Agentview'}`; badge(); drawn = key; cards(came); onScreen = here.pid ? [s.p].filter(p => p && !PARTS.slice(1).includes(here.tid)).flatMap(p => p.needs.filter(n => !s.t || n.task === s.t.id)) : tiles().flatMap(p => p.needs);
 }
 /** The title of the tab counts in the newest picture, also while the page still shows an older one. */
 let name = 'Agentview';
 function badge() { if (/^\(/.test(document.title) && page.live?.machines?.some(m => WAITS[m.reach])) return; const n = tiles(page.live || S.P).flatMap(openNeeds).filter(c => c.n.urgent).length, t = `${n ? `(${n}) ` : ''}${name}`; if (document.title !== t) document.title = t; icon(n); }
 /** The task on the screen has another address in the notes now: only the address changes. The cursor and the page stay where they are. A picture that is only tried changes nothing. */
 function rename() { if (next && !trying) { drawn = `${here.pid}/${next}`; const url = to({ tid: next, step: here.step === 'code' ? 'code' : null }); next = null; go(url, true, true); } }
+document.addEventListener('wrote', () => { stream_ = null; });
+let stream_ = null;   // the conversation that is on the screen. It is read from its end, and whoever is at the end goes along with new words
 /** What had the focus keeps it, also when its place was drawn anew. */
 function draw() {
   if (!S.P) return; const y = scrollY, a = document.activeElement, again = a && [main, side, left].some(x => x !== a && x.contains(a)) && !/INPUT|TEXTAREA|SELECT/.test(a.tagName) ? sameAs(a) : null;
-  const typing = cursor(); paint(); typing(); const n = again?.(); if (n && n !== document.activeElement) n.focus({ preventScroll: true }); if (scrollY !== y) scrollTo(0, y); document.dispatchEvent(new Event('drawn')); rename();
+  const ends = here.tid === 'talk' && !here.side && (!stream_ || stream_ === here.step + here.pid && atEnd() || !document.querySelector('.conv ol')), typing = cursor(); paint(); typing(); const n = again?.(); if (n && n !== document.activeElement) n.focus({ preventScroll: true }); if (scrollY !== y) scrollTo(0, y); if (ends) scrollTo(0, document.documentElement.scrollHeight); stream_ = here.tid === 'talk' ? here.step + here.pid : null; document.dispatchEvent(new Event('drawn')); rename();
 }
 /** The title of a task that is cut off in a card stands whole below it while the pointer or the focus of the keyboard is on it. */
 function whole() {
@@ -158,6 +163,14 @@ function up() {
   if (here.tid && here.step === 'code') go(to({ step: null })); else if (here.tid) go(to({ tid: null, step: null })); else if (here.pid) go(to({ pid: null, tid: null, step: null }));
 }
 
+/** The same window holds another conversation now, for example after /clear. The page goes along as soon as its records are there. */
+const followed = new Set();
+document.addEventListener('goeson', async e => {
+  const { from, to: next_ } = e.detail; if (followed.has(next_)) return; followed.add(next_);
+  for (let i = 0; i < 60 && !pidOf(next_); i++) await new Promise(r => setTimeout(r, 250));
+  if (here.tid === 'talk' && pidOf(next_) && document.querySelector(`[data-key="conv:${CSS.escape(from)}"]`)) { shutWindow(winKey(from)); moveDraft(from, next_); go(to({ pid: pidOf(next_), step: next_, side: null }), true); toast('A new conversation goes on in the same window. The one before is closed and stays in the list.'); } followed.delete(next_);
+});
+
 // ---------- nothing moves under the pointer ----------
 // S.P is what is on the screen, page.live is the newest. While the pointer or the keyboard is in the page, a new picture is only taken when nothing changes its place.
 // That is measured and not guessed. Otherwise the picture stays, a button offers what is new, and cards that were settled say so in place.
@@ -194,7 +207,7 @@ let refused = 0;   // when a press was refused, because something was not as the
 /** The computers that began or stopped to answer since the picture on the screen. That says what can be done here at all, so it is shown at once, whatever moves. */
 const turned = () => (page.live?.machines || []).filter(m => S.P?.machines?.some(x => x.name === m.name && x.reach !== m.reach));
 function catchUp(anyway) {
-  clearTimeout(later); if (page.past || !page.live) return offer(); anyway ||= Date.now() - refused < 6000 || turned().length > 0;
+  clearTimeout(later); if (page.past || !page.live) return offer(); anyway ||= here.tid === 'talk' && !here.side || Date.now() - refused < 6000 || turned().length > 0;
   if (goes()) { later = setTimeout(catchUp, 5000); notice(); return offer(); }
   if (!anyway && busy()) {
     if (S.P === page.live) return offer();
@@ -295,7 +308,7 @@ document.addEventListener('click', e => {
 document.addEventListener('click', async e => {
   const b = e.target.closest('button, a, summary, select, input, label, textarea'), d = { ...b?.dataset };   // a copy: while an answer is awaited, the button can already be drawn as another one
   if (!b) { const g = e.target.closest('[data-go]'); if (g && !getSelection().toString()) go(g.dataset.go); return; }
-  if (b.tagName === 'A') { const u = b.getAttribute('href') || ''; if (d.thing || b.target || e.metaKey || e.ctrlKey || e.shiftKey) return; if (u === '#main') { e.preventDefault(); return main.focus(); } if (u.startsWith('/work/')) { e.preventDefault(); const was = { ...here }; history.pushState(null, '', u); Object.assign(here, parse()); const by = sameAs(b); arrive(was); if (here.side) sideBy.set(here.side, by); return; } if (u.startsWith('#')) { e.preventDefault(); page.toLoose = 'loose' in d; if ('dock' in d) aim(projectAt(u.slice(1)).p); go(u); if ('dock' in d) focusWhen('.dock textarea, .dock .btn'); if (d.toneed) setTimeout(() => cardAt(d.toneed), 350); if (b.matches('.ask') && d.key) setTimeout(() => cardAt(d.key), 350); } return; }
+  if (b.tagName === 'A') { const u = b.getAttribute('href') || ''; if (d.thing || b.target || e.metaKey || e.ctrlKey || e.shiftKey) return; if (u === '#main') { e.preventDefault(); return main.focus(); } if (u.startsWith('/work/')) { e.preventDefault(); const was = { ...here }; history.pushState(null, '', u); Object.assign(here, parse()); const by = sameAs(b); arrive(was); if (here.side) sideBy.set(here.side, by); return; } if (u.startsWith('#')) { e.preventDefault(); page.toLoose = 'loose' in d; if ('dock' in d) aim(projectAt(u.slice(1).split('/')[0]).p); go(u); if ('dock' in d) focusWhen('.dock textarea, .dock .btn'); if (d.toneed) setTimeout(() => cardAt(d.toneed), 350); if (b.matches('.ask') && d.key) setTimeout(() => cardAt(d.key), 350); } return; }
   try {
     if (b.id === 'fresh') { const l = come; catchUp(true); leadTo(l); }
     else if (d.side) { const write = 'write' in d, part = d.part || '', same = here.side === d.side && (!d.pid || d.pid === here.pid) && !write && part === (page.part || ''); page.part = same ? '' : part; if (here.side && !same && here.side !== d.side && b.closest('#side') && !d.pid) sideFrom.set(d.side, here.side); if (!same) sideBy.set(d.side, sameAs(b)); go(d.pid && d.pid !== here.pid ? to({ pid: d.pid, tid: null, step: null, side: d.side }) : to({ side: same ? null : d.side })); if (write) focusWhen('#side [name=m]'); else if (part === 'left' && !same) showWhen('#side #left'); else if (part && !same) side.scrollTop = 0; else if (d.side === 'ask' && here.side) focusWhen('#side [name=q]'); else if (d.side === 'new' && here.side) focusWhen('#first'); }
@@ -304,6 +317,8 @@ document.addEventListener('click', async e => {
     else if (d.shut) up();
     else if (d.step) { go(to({ step: +d.step, side: null }), true); comeIn(document.querySelector('#main .under .stepout') || document.querySelector('#main .under'), b); }
     else if (d.open || d.close) { const box = b.parentElement; d.open ? unfold(d.open) : page.open.delete(d.close); draw(); if (d.open) comeIn(box, b); }
+    else if (d.older) { const from = document.querySelector('.conv ol > li'), y = from?.getBoundingClientRect().top; older(d.older); setTimeout(function stay(n = 0) { if (!from?.isConnected) return; const by = from.getBoundingClientRect().top - y; if (Math.abs(by) > 4) scrollBy(0, by); else if (n < 40) setTimeout(stay, 50, n + 1); }, 50); }   // what was read stays where it is
+    else if (d.towin) go(to({ tid: 'talk', step: d.towin, side: null }));
     else if (d.proof) await proof(d.proof, d.work);
     else if (d.reproof) { proofs.delete(d.reproof); draw(); }
     else if (d.letgo) { const k = page.touched.get(d.letgo); if (k) page.touched.set(d.letgo, { ...k, closed: true }); page.done.add(d.letgo); page.let.add(d.letgo); act('/do/dismiss', { ids: [d.letgo] }).catch(() => {}); hold(); draw(); }
@@ -318,8 +333,8 @@ document.addEventListener('click', async e => {
     else if (d.taskdone) { const on = !!d.on, p_ = projectAt(d.pid).p, t = p_?.tasks.find(t => t.id === d.taskdone), works = t?.steps.some(s => ['NOW', 'WAIT'].includes(s.st)) ? { SESSION: ' Its session goes on working.', SUBAGENTS: ' Its subagents go on working.', COMMANDS: ' Its commands go on running.', NOTHING: '' }[atWork(p_, t.works)] : '', tell = on => act('/do/task-done', { pid: d.pid, task: d.taskdone, on }).then(() => setTimeout(() => catchUp(true), 300)); const from = e.detail ? null : sameAs(b); await tell(on); if (on) toast(`${t?.state === 'DONE' ? 'Put away.' : 'Moved to Finished.'}${!d.asks ? works : ` Its question was put away.${d.asks === 'nothing' ? '' : ` Its session still waits for ${d.asks}.`}`}`, () => tell(false).then(() => 'It is open again.'), from); else toast('It is open again.'); }
     else if (d.putproject) { const on = !!d.on, tell = on => act('/do/project-put', { pid: d.putproject, on }).then(() => setTimeout(() => catchUp(true), 300)), from = e.detail ? null : sameAs(b); await tell(on); if (on) toast('Put away under Other projects. It comes back when something new happens.', () => tell(false).then(() => 'It is back.'), from); else toast('It is on the first page again.'); }
     else if ('copy' in d) { await navigator.clipboard.writeText(d.copy); toast('Copied.'); }
-    else if (d.start) startNew(projectAt(here.pid).p);
-    else if (d.startagain) again(projectAt(here.pid).p);
+    else if (d.start) startNew(here.pid ? projectAt(here.pid).p : null);
+    else if (d.startagain) again(here.pid ? projectAt(here.pid).p : null);
     else if ('forget' in d) forget(d.forget);
     else if (d.do === 'gotit') { await act('/do/got-it', { until: Math.round(now()) }); go(to({ side: null })); setTimeout(() => catchUp(true), 300); toast('The list begins again from now.', async () => { await act('/do/undo-got-it', {}); setTimeout(() => catchUp(true), 300); }); }
     else if (d.do === 'undo') { await act('/do/undo-got-it', {}); setTimeout(() => catchUp(true), 300); }
@@ -347,6 +362,7 @@ document.addEventListener('click', e => { if (e.target.closest?.('[data-code=new
 document.addEventListener('again', () => draw()); document.addEventListener('arrived', () => { follow = Date.now() + 30_000; setTimeout(() => catchUp(), 700); }); document.addEventListener('refused', () => { refused = Date.now(); catchUp(true); });
 document.addEventListener('change', async e => {
   if (e.target.dataset.talk) { const k = e.target.dataset.talk, p = projectAt(here.pid).p, was = page.talk.get(k); if (!moveDraft(was, e.target.value)) toast(`This session has a text of its own. The other text is kept for ${p?.leads[was]?.name || 'the session before'}.`); page.talk.set(k, e.target.value); draw(); }
+  if (e.target.dataset.lead) go(to({ step: e.target.value, side: null }));
   if (e.target.dataset.zone) { try { await act('/do/zone', { zone: e.target.value }); toast(e.target.value ? `All times are now in ${e.target.value.replace(/_/g, ' ')}.` : 'All times are now in the zone of this computer.'); setTimeout(() => catchUp(true), 300); } catch (x) { toast(x.message); } }
   if (e.target.dataset.range) lookBack(page.past.times[+e.target.value]).catch(x => toast(x.message));
 });
@@ -355,7 +371,7 @@ document.addEventListener('keydown', e => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
   if (e.key === 'Escape') { if (e.defaultPrevented || reading()) return; e.preventDefault(); if (typing && e.target.matches('.find') && page.find) { page.find = ''; return draw(); } if (typing && e.target.value) return e.target.blur(); return up(); }   // what was typed stays: the first press only leaves the field
   if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
-  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && here.tid && here.tid !== 'team' && !here.side && !reading() && document.querySelector('.walk')?.getBoundingClientRect().bottom > 0) { const t = projectAt(here.pid).p?.tasks.find(t => t.id === here.tid); if (!t) return; e.preventDefault(); const i = Math.min(+here.step === here.step ? here.step : currentStep(t), t.steps.length - 1) + (e.key === 'ArrowRight' ? 1 : -1); if (i >= 0 && i < t.steps.length) { go(to({ step: i }), true); document.querySelector(`[data-step="${i}"]`)?.focus({ preventScroll: true }); } }
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && here.tid && !PARTS.includes(here.tid) && !here.side && !reading() && document.querySelector('.walk')?.getBoundingClientRect().bottom > 0) { const t = projectAt(here.pid).p?.tasks.find(t => t.id === here.tid); if (!t) return; e.preventDefault(); const i = Math.min(+here.step === here.step ? here.step : currentStep(t), t.steps.length - 1) + (e.key === 'ArrowRight' ? 1 : -1); if (i >= 0 && i < t.steps.length) { go(to({ step: i }), true); document.querySelector(`[data-step="${i}"]`)?.focus({ preventScroll: true }); } }
   if (e.key === '/' && document.querySelector('.find')) { e.preventDefault(); document.querySelector('.find').focus(); }
 });
 addEventListener('popstate', e => { const was = { ...here }; arrive(was, false, e.state?.y); });

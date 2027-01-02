@@ -39,7 +39,7 @@ def start(port=0, version=''):
 
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))   # what was started here ends with this program
 try:
-    for name, more in dict(rests={}, quick=dict(trick='late .4'), back={}, unsure={}, first=dict(trick='asks next'), slow=dict(trick='late 2'), slower=dict(trick='late 8'), held=dict(trick='draft'), next=dict(trick='asks next'), closes={}, asks=dict(what='QUESTION'), window=dict(window=True), one=dict(folder='pair'), two=dict(folder='pair'), begins={}, types={}, asker=dict(trick='asks next'), quits={}, three=dict(folder='trio'), four=dict(folder='trio'), hidden=dict(what='PERMISSION', trick='not recorded'), apart={}).items(): session(name, **more)
+    for name, more in dict(works_here={}, cleared=dict(trick=str(uuid.uuid4())), plans=dict(what='PLAN'), trusts={}, shows=dict(trick='picture'), rests={}, quick=dict(trick='late .4'), back={}, unsure={}, first=dict(trick='asks next'), slow=dict(trick='late 2'), slower=dict(trick='late 8'), held=dict(trick='draft'), next=dict(trick='asks next'), closes={}, asks=dict(what='QUESTION'), window=dict(window=True), one=dict(folder='pair'), two=dict(folder='pair'), begins={}, types={}, asker=dict(trick='asks next'), quits={}, three=dict(folder='trio'), four=dict(folder='trio'), hidden=dict(what='PERMISSION', trick='not recorded'), apart={}).items(): session(name, **more)
     a, port = start(); p = subprocess.Popen(['node', HERE + '/send.mjs', f'http://127.0.0.1:{port}/', root, json.dumps(ids), *sys.argv[1:]], stdout=subprocess.PIPE, text=True)
     for line in p.stdout:   # the browser says when something has to happen
         line = line.strip(); do, _, what = line.removeprefix('DO ').partition(' ')
